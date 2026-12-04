@@ -7,6 +7,7 @@ import ModuloCustodiaElementos from './components/ModuloCustodiaElementos';
 import ModuloCruceReconexiones from './components/ModuloCruceReconexiones';
 import DashboardCartera from './components/DashboardCartera';
 import DashboardEfectividad from './components/DashboardEfectividad';
+import ModuloConfiguracion from './components/ModuloConfiguracion';
 import {
   Building2,
   MapPin,
@@ -25,8 +26,11 @@ import {
   BarChart3,
   Layers,
   GitCompare,
-  Users
+  Users,
+  Settings
 } from 'lucide-react';
+
+const SUPERADMIN_EMAIL = 'edgardogcz@gmail.com';
 
 const COLUMNAS_ORDENES = [
   { key: 'order_id', label: 'Orden', tipo: 'number' },
@@ -69,6 +73,16 @@ export default function App() {
     dir: 'desc'
   });
 
+  const correoUsuario = (
+    session?.user?.email ||
+    contexto?.usuario?.email ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+
+  const esSuperAdmin = correoUsuario === SUPERADMIN_EMAIL;
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession(session);
@@ -90,6 +104,12 @@ export default function App() {
 
     return () => subscription.unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (tab === 'configuracion' && !esSuperAdmin) {
+      setTab('ordenes');
+    }
+  }, [tab, esSuperAdmin]);
 
   async function cargarContexto() {
     setLoading(true);
@@ -454,6 +474,11 @@ export default function App() {
         <button onClick={() => setTab('custodia')} className={tabClass(tab === 'custodia')}>
           <PackageCheck size={16} /> Elementos Retirados / Reconexión
         </button>
+        {esSuperAdmin && (
+          <button onClick={() => setTab('configuracion')} className={tabClass(tab === 'configuracion')}>
+            <Settings size={16} /> Configuración
+          </button>
+        )}
       </nav>
 
       <main className="p-6">
@@ -709,6 +734,16 @@ export default function App() {
             zonaActiva={zonaActiva}
             alertasReconexion={alertasReconexion}
             onActualizarAlertas={() => cargarDatosZona(zonaActiva.zona_id)}
+          />
+        )}
+
+        {tab === 'configuracion' && esSuperAdmin && (
+          <ModuloConfiguracion
+            userEmail={correoUsuario}
+            onActualizacionMaestra={() => {
+              cargarContexto();
+              if (zonaActiva?.zona_id) cargarDatosZona(zonaActiva.zona_id);
+            }}
           />
         )}
       </main>
