@@ -1,0 +1,717 @@
+import { useEffect, useMemo, useState } from 'react';
+import { supabase } from './lib/supabaseClient';
+import * as XLSX from 'xlsx';
+import ModuloP005 from './components/ModuloP005';
+import ModuloFoliacion from './components/ModuloFoliacion';
+import ModuloCustodiaElementos from './components/ModuloCustodiaElementos';
+import ModuloCruceReconexiones from './components/ModuloCruceReconexiones';
+import DashboardCartera from './components/DashboardCartera';
+import DashboardEfectividad from './components/DashboardEfectividad';
+import {
+  Building2,
+  MapPin,
+  LogOut,
+  FileText,
+  PackageCheck,
+  AlertTriangle,
+  RefreshCw,
+  ClipboardList,
+  Search,
+  FileSpreadsheet,
+  RotateCcw,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  BarChart3,
+  Layers,
+  GitCompare,
+  Users
+} from 'lucide-react';
+
+const COLUMNAS_ORDENES = [
+  { key: 'order_id', label: 'Orden', tipo: 'number' },
+  { key: 'contrato', label: 'Contrato', tipo: 'number' },
+  { key: 'direccion', label: 'Dirección', tipo: 'string' },
+  { key: 'desunidad', label: 'Cuadrilla', tipo: 'string' },
+  { key: 'actividad_folio', label: 'Actividad', tipo: 'string' },
+  { key: 'estado_orden', label: 'Estado', tipo: 'string' },
+  { key: 'fecha_asignacion', label: 'Asignación', tipo: 'date' },
+  { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
+];
+
+export default function App() {
+  const [session, setSession] = useState(null);
+  const [contexto, setContexto] = useState(null);
+  const [zonaActiva, setZonaActiva] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [cargandoDatos, setCargandoDatos] = useState(false);
+  const [errorAuth, setErrorAuth] = useState('');
+  const [tab, setTab] = useState('ordenes');
+
+  const [ordenes, setOrdenes] = useState([]);
+  const [totalEnBd, setTotalEnBd] = useState(0);
+  const [alertasReconexion, setAlertasReconexion] = useState([]);
+
+  // Filtros múltiples combinables
+  const [filtroTexto, setFiltroTexto] = useState('');
+  const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
+  const [filtroActividad, setFiltroActividad] = useState('TODAS');
+  const [filtroEstado, setFiltroEstado] = useState('TODOS');
+  const [asigDesde, setAsigDesde] = useState('');
+  const [asigHasta, setAsigHasta] = useState('');
+  const [legDesde, setLegDesde] = useState('');
+  const [legHasta, setLegHasta] = useState('');
+  const [soloPendienteLeg, setSoloPendienteLeg] = useState(false);
+
+  // Ordenamiento por columna
+  const [ordenColumna, setOrdenColumna] = useState({
+    key: 'fecha_asignacion',
+    dir: 'desc'
+  });
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data: { session } }) => {
+      setSession(session);
+      if (session) cargarContexto();
+      else setLoading(false);
+    });
+
+    const {
+      data: { subscription }
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSession(session);
+      if (session) cargarContexto();
+      else {
+        setContexto(null);
+        setZonaActiva(null);
+        setLoading(false);
+      }
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  async function cargarContexto() {
+    setLoading(true);
+    setErrorAuth('');
+    const { data, error } = await supabase.rpc('obtener_contexto_usuario');
+    if (error || !data?.autorizado) {
+      setErrorAuth('Tu correo de Gmail no está autorizado o se encuentra inactivo en el sistema.');
+      await supabase.auth.signOut();
+      setLoading(false);
+      return;
+    }
+    setContexto(data);
+    if (data.zonas_disponibles?.length > 0) {
+      setZonaActiva(data.zonas_disponibles[0]);
+    }
+    setLoading(false);
+  }
+
+  useEffect(() => {
+    if (!zonaActiva) return;
+    cargarDatosZona(zonaActiva.zona_id);
+  }, [zonaActiva]);
+
+  async function cargarDatosZona(zonaId) {
+    setCargandoDatos(true);
+    try {
+      const [resOrdenes, resCount, resAlertas] = await Promise.allSettled([
+        supabase
+          .from('ordenes_operativas')
+          .select('*')
+          .eq('zona_id', zonaId)
+          .order('fecha_asignacion', { ascending: false })
+          .limit(5000),
+        supabase
+          .from('ordenes_operativas')
+          .select('*', { count: 'exact', head: true })
+          .eq('zona_id', zonaId),
+        supabase.rpc('alertas_elementos_para_reconexion', { p_zona_id: zonaId })
+      ]);
+
+      const listaOrdenes =
+        resOrdenes.status === 'fulfilled' && !resOrdenes.value.error
+          ? resOrdenes.value.data || []
+          : [];
+
+      const conteoExacto =
+        resCount.status === 'fulfilled' && !resCount.value.error && resCount.value.count !== null
+          ? resCount.value.count
+          : listaOrdenes.length;
+
+      const listaAlertas =
+        resAlertas.status === 'fulfilled' && !resAlertas.value.error
+          ? resAlertas.value.data || []
+          : [];
+
+      setOrdenes(listaOrdenes);
+      setTotalEnBd(conteoExacto);
+      setAlertasReconexion(listaAlertas);
+    } finally {
+      setCargandoDatos(false);
+    }
+  }
+
+  async function loginGoogle() {
+    await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: window.location.origin }
+    });
+  }
+
+  const opcionesCuadrilla = useMemo(() => {
+    const valores = new Set(
+      ordenes.map((o) => (o.desunidad || '').trim()).filter(Boolean)
+    );
+    return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+  }, [ordenes]);
+
+  const opcionesActividad = useMemo(() => {
+    const valores = new Set(
+      ordenes.map((o) => (o.actividad_folio || '').trim()).filter(Boolean)
+    );
+    return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+  }, [ordenes]);
+
+  const opcionesEstado = useMemo(() => {
+    const valores = new Set(
+      ordenes.map((o) => (o.estado_orden || '').trim()).filter(Boolean)
+    );
+    return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+  }, [ordenes]);
+
+  function toggleOrdenColumna(key) {
+    setOrdenColumna((prev) => ({
+      key,
+      dir: prev.key === key && prev.dir === 'asc' ? 'desc' : 'asc'
+    }));
+  }
+
+  function limpiarFiltros() {
+    setFiltroTexto('');
+    setFiltroCuadrilla('TODAS');
+    setFiltroActividad('TODAS');
+    setFiltroEstado('TODOS');
+    setAsigDesde('');
+    setAsigHasta('');
+    setLegDesde('');
+    setLegHasta('');
+    setSoloPendienteLeg(false);
+  }
+
+  const ordenesProcesadas = useMemo(() => {
+    const q = filtroTexto.trim().toLowerCase();
+    const dAsigDesde = asigDesde ? new Date(`${asigDesde}T00:00:00`).getTime() : null;
+    const dAsigHasta = asigHasta ? new Date(`${asigHasta}T23:59:59.999`).getTime() : null;
+    const dLegDesde = legDesde ? new Date(`${legDesde}T00:00:00`).getTime() : null;
+    const dLegHasta = legHasta ? new Date(`${legHasta}T23:59:59.999`).getTime() : null;
+
+    const filtradas = ordenes.filter((o) => {
+      if (q) {
+        const coincide =
+          String(o.order_id || '').toLowerCase().includes(q) ||
+          String(o.contrato || '').toLowerCase().includes(q) ||
+          (o.direccion || '').toLowerCase().includes(q) ||
+          (o.desunidad || '').toLowerCase().includes(q) ||
+          (o.actividad_folio || '').toLowerCase().includes(q) ||
+          (o.estado_orden || '').toLowerCase().includes(q);
+        if (!coincide) return false;
+      }
+
+      if (filtroCuadrilla !== 'TODAS' && (o.desunidad || '').trim() !== filtroCuadrilla) {
+        return false;
+      }
+
+      if (filtroActividad !== 'TODAS' && (o.actividad_folio || '').trim() !== filtroActividad) {
+        return false;
+      }
+
+      if (filtroEstado !== 'TODOS' && (o.estado_orden || '').trim() !== filtroEstado) {
+        return false;
+      }
+
+      const tAsig = o.fecha_asignacion ? new Date(o.fecha_asignacion).getTime() : null;
+      if (dAsigDesde !== null && (tAsig === null || tAsig < dAsigDesde)) return false;
+      if (dAsigHasta !== null && (tAsig === null || tAsig > dAsigHasta)) return false;
+
+      const tLeg = o.fecha_legalizacion ? new Date(o.fecha_legalizacion).getTime() : null;
+      if (soloPendienteLeg && tLeg !== null) return false;
+      if (dLegDesde !== null && (tLeg === null || tLeg < dLegDesde)) return false;
+      if (dLegHasta !== null && (tLeg === null || tLeg > dLegHasta)) return false;
+
+      return true;
+    });
+
+    const colDef =
+      COLUMNAS_ORDENES.find((c) => c.key === ordenColumna.key) || COLUMNAS_ORDENES[0];
+    const factor = ordenColumna.dir === 'asc' ? 1 : -1;
+
+    return [...filtradas].sort((a, b) => {
+      const valA = a[colDef.key];
+      const valB = b[colDef.key];
+
+      if (colDef.tipo === 'number') {
+        return ((Number(valA) || 0) - (Number(valB) || 0)) * factor;
+      }
+
+      if (colDef.tipo === 'date') {
+        const timeA = valA ? new Date(valA).getTime() : null;
+        const timeB = valB ? new Date(valB).getTime() : null;
+        if (timeA === null && timeB === null) return 0;
+        if (timeA === null) return 1;
+        if (timeB === null) return -1;
+        return (timeA - timeB) * factor;
+      }
+
+      return (
+        String(valA || '').localeCompare(String(valB || ''), 'es', {
+          sensitivity: 'base'
+        }) * factor
+      );
+    });
+  }, [
+    ordenes,
+    filtroTexto,
+    filtroCuadrilla,
+    filtroActividad,
+    filtroEstado,
+    asigDesde,
+    asigHasta,
+    legDesde,
+    legHasta,
+    soloPendienteLeg,
+    ordenColumna
+  ]);
+
+  function exportarOrdenesExcel() {
+    const filas = ordenesProcesadas.map((o, idx) => ({
+      ITEM: idx + 1,
+      ORDEN: o.order_id ?? '',
+      CONTRATO: o.contrato ?? '',
+      DIRECCION: o.direccion ?? '',
+      BARRIO: o.barrio ?? '',
+      CUADRILLA: o.desunidad ?? '',
+      ACTIVIDAD: o.actividad_folio ?? '',
+      ESTADO: o.estado_orden ?? '',
+      VALOR_PAGO: Number(o.valor_pago) || 0,
+      VALOR_FINANCIADO: Number(o.valor_financiado) || 0,
+      FECHA_ASIGNACION: o.fecha_asignacion
+        ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
+        : '',
+      FECHA_LEGALIZACION: o.fecha_legalizacion
+        ? new Date(o.fecha_legalizacion).toLocaleDateString('es-CO')
+        : 'Pendiente'
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(filas);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Ordenes_CEDENAR');
+
+    const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA')
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .toUpperCase();
+    const hoy = new Date().toISOString().split('T')[0];
+    XLSX.writeFile(wb, `ORDENES_CEDENAR_${zonaSlug}_${hoy}.xlsx`);
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-200">
+        Cargando sesión operativa...
+      </div>
+    );
+  }
+
+  if (!session || !contexto) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center shadow-2xl">
+          <h1 className="text-2xl font-bold text-white mb-2">CORYSUS Operaciones</h1>
+          <p className="text-slate-400 text-sm mb-6">
+            Control de Cortes, Reconexiones, Actas FT-OP-005, Foliación y Custodia de Elementos
+          </p>
+          {errorAuth && (
+            <div className="mb-4 p-3 rounded-lg bg-red-950/60 border border-red-800 text-red-300 text-xs">
+              {errorAuth}
+            </div>
+          )}
+          <button
+            onClick={loginGoogle}
+            className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-xl transition cursor-pointer"
+          >
+            Ingresar con cuenta Google autorizada
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const tabClass = (activo) =>
+    'px-4 py-2.5 text-sm font-medium rounded-t-lg border-b-2 flex items-center gap-2 transition cursor-pointer ' +
+    (activo
+      ? 'border-blue-500 text-blue-400 bg-slate-900'
+      : 'border-transparent text-slate-400 hover:text-slate-200');
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          {zonaActiva?.logo_url ? (
+            <img
+              src={zonaActiva.logo_url}
+              alt="Logo Empresa"
+              className="h-11 w-auto object-contain bg-white rounded p-1"
+            />
+          ) : (
+            <div className="h-11 w-11 rounded-lg bg-blue-900/50 border border-blue-700 flex items-center justify-center">
+              <Building2 className="text-blue-400" size={22} />
+            </div>
+          )}
+          <div>
+            <h2 className="font-bold text-lg leading-tight">
+              {zonaActiva?.empresa_nombre || 'Sin Empresa'}
+            </h2>
+            <p className="text-xs text-slate-400">
+              NIT: {zonaActiva?.nit} • Usuario: {contexto.usuario.nombre} ({contexto.usuario.rol})
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
+            <MapPin size={16} className="text-emerald-400" />
+            {contexto.usuario.rol === 'ADMIN' ? (
+              <select
+                value={zonaActiva?.zona_id || ''}
+                onChange={(e) => {
+                  const sel = contexto.zonas_disponibles.find(
+                    (z) => z.zona_id === e.target.value
+                  );
+                  setZonaActiva(sel);
+                }}
+                className="bg-transparent text-sm font-medium text-white focus:outline-none"
+              >
+                {contexto.zonas_disponibles.map((z) => (
+                  <option key={z.zona_id} value={z.zona_id} className="bg-slate-900">
+                    {z.empresa_nombre} — {z.zona_nombre}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-sm font-medium">{zonaActiva?.zona_nombre}</span>
+            )}
+          </div>
+
+          <button
+            onClick={() => supabase.auth.signOut()}
+            className="p-2 text-slate-400 hover:text-red-400 transition cursor-pointer"
+            title="Cerrar sesión"
+          >
+            <LogOut size={20} />
+          </button>
+        </div>
+      </header>
+
+      {alertasReconexion.length > 0 && (
+        <div className="bg-amber-950/70 border-b border-amber-700/60 px-6 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3 text-amber-200 text-sm">
+            <AlertTriangle className="text-amber-400 shrink-0" size={20} />
+            <span>
+              <strong>¡Atención Bodega!</strong> Hay{' '}
+              <strong>{alertasReconexion.length}</strong> elemento(s) en custodia que deben enviarse nuevamente a campo para reconexiones pendientes en{' '}
+              <strong>{zonaActiva?.zona_nombre}</strong>.
+            </span>
+          </div>
+          <button
+            onClick={() => setTab('custodia')}
+            className="text-xs bg-amber-500 text-slate-950 font-semibold px-3 py-1.5 rounded-lg hover:bg-amber-400 cursor-pointer"
+          >
+            Ver Elementos a Reinstalar
+          </button>
+        </div>
+      )}
+
+      <nav className="px-6 pt-4 border-b border-slate-800 flex flex-wrap gap-2">
+        <button onClick={() => setTab('dashboard')} className={tabClass(tab === 'dashboard')}>
+          <BarChart3 size={16} /> Dashboard Cartera
+        </button>
+        <button onClick={() => setTab('efectividad')} className={tabClass(tab === 'efectividad')}>
+          <Users size={16} /> Efectividad
+        </button>
+        <button onClick={() => setTab('cruce')} className={tabClass(tab === 'cruce')}>
+          <GitCompare size={16} /> Suspensión vs. Reconexión
+        </button>
+        <button onClick={() => setTab('ordenes')} className={tabClass(tab === 'ordenes')}>
+          <ClipboardList size={16} /> Órdenes CEDENAR ({totalEnBd})
+        </button>
+        <button onClick={() => setTab('p005')} className={tabClass(tab === 'p005')}>
+          <FileText size={16} /> Actas FT-OP-005 (Custodia 5 años)
+        </button>
+        <button onClick={() => setTab('foliacion')} className={tabClass(tab === 'foliacion')}>
+          <Layers size={16} /> Foliación de Actas
+        </button>
+        <button onClick={() => setTab('custodia')} className={tabClass(tab === 'custodia')}>
+          <PackageCheck size={16} /> Elementos Retirados / Reconexión
+        </button>
+      </nav>
+
+      <main className="p-6">
+        {tab === 'dashboard' && (
+          <DashboardCartera ordenes={ordenes} zonaActiva={zonaActiva} />
+        )}
+
+        {tab === 'efectividad' && (
+          <DashboardEfectividad ordenes={ordenes} zonaActiva={zonaActiva} />
+        )}
+
+        {tab === 'cruce' && (
+          <ModuloCruceReconexiones ordenes={ordenes} zonaActiva={zonaActiva} />
+        )}
+
+        {tab === 'ordenes' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+            {/* Barra superior de título y acciones */}
+            <div className="p-4 border-b border-slate-800 flex flex-wrap justify-between items-center gap-3">
+              <div>
+                <h3 className="font-semibold text-sm">
+                  Órdenes Sincronizadas — {zonaActiva?.zona_nombre}
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Filtradas: <strong className="text-slate-200">{ordenesProcesadas.length}</strong> •{' '}
+                  Cargadas: <strong className="text-slate-200">{ordenes.length}</strong> •{' '}
+                  Total en Supabase: <strong className="text-emerald-400">{totalEnBd}</strong>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={limpiarFiltros}
+                  className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  <RotateCcw size={13} /> Limpiar filtros
+                </button>
+
+                <button
+                  type="button"
+                  onClick={exportarOrdenesExcel}
+                  disabled={ordenesProcesadas.length === 0}
+                  className="flex items-center gap-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 disabled:cursor-not-allowed text-white font-medium px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  <FileSpreadsheet size={14} /> Exportar Excel ({ordenesProcesadas.length})
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => cargarDatosZona(zonaActiva.zona_id)}
+                  className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  <RefreshCw size={14} className={cargandoDatos ? 'animate-spin' : ''} />{' '}
+                  {cargandoDatos ? 'Actualizando...' : 'Actualizar'}
+                </button>
+              </div>
+            </div>
+
+            {/* Panel de múltiples filtros combinables */}
+            <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="block text-slate-400 mb-1">Búsqueda rápida</label>
+                <div className="relative">
+                  <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Orden, contrato, dirección..."
+                    value={filtroTexto}
+                    onChange={(e) => setFiltroTexto(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Cuadrilla</label>
+                <select
+                  value={filtroCuadrilla}
+                  onChange={(e) => setFiltroCuadrilla(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesCuadrilla.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Actividad</label>
+                <select
+                  value={filtroActividad}
+                  onChange={(e) => setFiltroActividad(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesActividad.map((a) => (
+                    <option key={a} value={a}>
+                      {a}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Estado</label>
+                <select
+                  value={filtroEstado}
+                  onChange={(e) => setFiltroEstado(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesEstado.map((e) => (
+                    <option key={e} value={e}>
+                      {e}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Asignación desde</label>
+                <input
+                  type="date"
+                  value={asigDesde}
+                  onChange={(e) => setAsigDesde(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Asignación hasta</label>
+                <input
+                  type="date"
+                  value={asigHasta}
+                  onChange={(e) => setAsigHasta(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Legalización desde</label>
+                <input
+                  type="date"
+                  value={legDesde}
+                  onChange={(e) => setLegDesde(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Legalización hasta</label>
+                <input
+                  type="date"
+                  value={legHasta}
+                  onChange={(e) => setLegHasta(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-4 flex items-center pt-1">
+                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={soloPendienteLeg}
+                    onChange={(e) => setSoloPendienteLeg(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-0"
+                  />
+                  Mostrar únicamente órdenes pendientes de legalización
+                </label>
+              </div>
+            </div>
+
+            {/* Tabla ordenable por cualquier columna */}
+            <div className="overflow-x-auto max-h-[62vh]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
+                  <tr>
+                    {COLUMNAS_ORDENES.map((col) => {
+                      const activa = ordenColumna.key === col.key;
+                      return (
+                        <th
+                          key={col.key}
+                          onClick={() => toggleOrdenColumna(col.key)}
+                          title={`Ordenar por ${col.label}`}
+                          className="p-3 cursor-pointer select-none hover:bg-slate-700/80 hover:text-white transition"
+                        >
+                          <div className="inline-flex items-center gap-1.5">
+                            <span>{col.label}</span>
+                            {activa ? (
+                              ordenColumna.dir === 'asc' ? (
+                                <ArrowUp size={13} className="text-blue-400" />
+                              ) : (
+                                <ArrowDown size={13} className="text-blue-400" />
+                              )
+                            ) : (
+                              <ArrowUpDown size={12} className="text-slate-500" />
+                            )}
+                          </div>
+                        </th>
+                      );
+                    })}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {ordenesProcesadas.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={COLUMNAS_ORDENES.length}
+                        className="p-8 text-center text-slate-400"
+                      >
+                        No se encontraron órdenes con los filtros aplicados.
+                      </td>
+                    </tr>
+                  ) : (
+                    ordenesProcesadas.map((o) => (
+                      <tr key={o.order_id} className="hover:bg-slate-800/40">
+                        <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
+                        <td className="p-3 font-mono">{o.contrato}</td>
+                        <td className="p-3">{o.direccion}</td>
+                        <td className="p-3">{o.desunidad}</td>
+                        <td className="p-3">{o.actividad_folio}</td>
+                        <td className="p-3">{o.estado_orden}</td>
+                        <td className="p-3 whitespace-nowrap">
+                          {o.fecha_asignacion
+                            ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
+                            : '-'}
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          {o.fecha_legalizacion
+                            ? new Date(o.fecha_legalizacion).toLocaleDateString('es-CO')
+                            : 'Pendiente'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'p005' && (
+          <ModuloP005 zonaActiva={zonaActiva} usuario={contexto.usuario} />
+        )}
+
+        {tab === 'foliacion' && (
+          <ModuloFoliacion ordenes={ordenes} zonaActiva={zonaActiva} />
+        )}
+
+        {tab === 'custodia' && (
+          <ModuloCustodiaElementos
+            zonaActiva={zonaActiva}
+            alertasReconexion={alertasReconexion}
+            onActualizarAlertas={() => cargarDatosZona(zonaActiva.zona_id)}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
