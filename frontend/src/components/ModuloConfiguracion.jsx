@@ -27,7 +27,12 @@ const TABS_CONFIG = [
   { id: 'usuarios', label: 'Usuarios Autorizados', icon: ShieldCheck }
 ];
 
-export default function ModuloConfiguracion({ userEmail }) {
+const inputClass =
+  'w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-blue-500';
+const labelClass = 'block text-xs font-semibold text-slate-300 mb-1';
+const cardClass = 'bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm';
+
+export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra }) {
   const esSuperAdmin = (userEmail || '').trim().toLowerCase() === SUPERADMIN_EMAIL;
 
   const [subTab, setSubTab] = useState('empresas');
@@ -35,17 +40,14 @@ export default function ModuloConfiguracion({ userEmail }) {
   const [saving, setSaving] = useState(false);
   const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
 
-  // Catálogos maestros
   const [empresas, setEmpresas] = useState([]);
   const [zonas, setZonas] = useState([]);
   const [contratos, setContratos] = useState([]);
   const [cuadrillas, setCuadrillas] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
 
-  // Estado de edición por entidad
   const [editId, setEditId] = useState(null);
 
-  // Formularios
   const [formEmpresa, setFormEmpresa] = useState({
     nit: '',
     razon_social: '',
@@ -188,17 +190,23 @@ export default function ModuloConfiguracion({ userEmail }) {
 
   if (!esSuperAdmin) {
     return (
-      <div className="bg-white border border-red-200 rounded-xl p-8 text-center max-w-xl mx-auto mt-10 shadow-sm">
-        <Lock className="w-12 h-12 text-red-500 mx-auto mb-3" />
-        <h2 className="text-lg font-bold text-slate-800">Acceso Restringido</h2>
-        <p className="text-sm text-slate-600 mt-1">
-          El módulo de Configuración Maestra está habilitado exclusivamente para el administrador principal del sistema.
+      <div className="bg-slate-900 border border-red-800/70 rounded-xl p-8 text-center max-w-xl mx-auto mt-10">
+        <Lock className="w-12 h-12 text-red-400 mx-auto mb-3" />
+        <h2 className="text-lg font-bold text-white">Acceso Restringido</h2>
+        <p className="text-sm text-slate-300 mt-1">
+          El módulo de Configuración Maestra está habilitado exclusivamente para el superadministrador.
         </p>
       </div>
     );
   }
 
-  // ==================== HANDLERS EMPRESAS ====================
+  const notificarCambio = async () => {
+    await cargarTodo();
+    if (typeof onActualizacionMaestra === 'function') {
+      onActualizacionMaestra();
+    }
+  };
+
   const guardarEmpresa = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -212,15 +220,13 @@ export default function ModuloConfiguracion({ userEmail }) {
         direccion: formEmpresa.direccion.trim() || null,
         activa: Boolean(formEmpresa.activa)
       };
-
       const { error } = editId
         ? await supabase.from('empresas').update(payload).eq('id', editId)
         : await supabase.from('empresas').insert([payload]);
-
       if (error) throw error;
-      mostrarAlerta('ok', editId ? 'Empresa actualizada correctamente.' : 'Empresa creada correctamente.');
+      mostrarAlerta('ok', editId ? 'Empresa actualizada.' : 'Empresa creada.');
       limpiarFormularios();
-      await cargarTodo();
+      await notificarCambio();
     } catch (err) {
       mostrarAlerta('error', `Error en Empresas: ${err.message}`);
     } finally {
@@ -241,7 +247,6 @@ export default function ModuloConfiguracion({ userEmail }) {
     });
   };
 
-  // ==================== HANDLERS ZONAS ====================
   const guardarZona = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -250,18 +255,17 @@ export default function ModuloConfiguracion({ userEmail }) {
         empresa_id: formZona.empresa_id,
         codigo_zona: formZona.codigo_zona.trim().toUpperCase(),
         nombre: formZona.nombre.trim().toUpperCase(),
-        operating_zone_id_oracle: formZona.operating_zone_id_oracle !== '' ? Number(formZona.operating_zone_id_oracle) : null,
+        operating_zone_id_oracle:
+          formZona.operating_zone_id_oracle !== '' ? Number(formZona.operating_zone_id_oracle) : null,
         activa: Boolean(formZona.activa)
       };
-
       const { error } = editId
         ? await supabase.from('zonas').update(payload).eq('id', editId)
         : await supabase.from('zonas').insert([payload]);
-
       if (error) throw error;
-      mostrarAlerta('ok', editId ? 'Zona actualizada correctamente.' : 'Zona creada correctamente.');
+      mostrarAlerta('ok', editId ? 'Zona actualizada.' : 'Zona creada.');
       limpiarFormularios();
-      await cargarTodo();
+      await notificarCambio();
     } catch (err) {
       mostrarAlerta('error', `Error en Zonas: ${err.message}`);
     } finally {
@@ -280,7 +284,6 @@ export default function ModuloConfiguracion({ userEmail }) {
     });
   };
 
-  // ==================== HANDLERS CONTRATOS ====================
   const guardarContrato = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -294,15 +297,13 @@ export default function ModuloConfiguracion({ userEmail }) {
         fecha_fin: formContrato.fecha_fin,
         activo: Boolean(formContrato.activo)
       };
-
       const { error } = editId
         ? await supabase.from('contratos').update(payload).eq('id', editId)
         : await supabase.from('contratos').insert([payload]);
-
       if (error) throw error;
-      mostrarAlerta('ok', editId ? 'Contrato actualizado correctamente.' : 'Contrato creado correctamente.');
+      mostrarAlerta('ok', editId ? 'Contrato actualizado.' : 'Contrato creado.');
       limpiarFormularios();
-      await cargarTodo();
+      await notificarCambio();
     } catch (err) {
       mostrarAlerta('error', `Error en Contratos: ${err.message}`);
     } finally {
@@ -323,7 +324,6 @@ export default function ModuloConfiguracion({ userEmail }) {
     });
   };
 
-  // ==================== HANDLERS CUADRILLAS ====================
   const guardarCuadrilla = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -336,18 +336,18 @@ export default function ModuloConfiguracion({ userEmail }) {
         lider_cedula: formCuadrilla.lider_cedula.replace(/\D/g, '') || null,
         placa_vehiculo: formCuadrilla.placa_vehiculo.trim().toUpperCase() || null,
         operating_unit_id_oracle:
-          formCuadrilla.operating_unit_id_oracle !== '' ? Number(formCuadrilla.operating_unit_id_oracle) : null,
+          formCuadrilla.operating_unit_id_oracle !== ''
+            ? Number(formCuadrilla.operating_unit_id_oracle)
+            : null,
         activa: Boolean(formCuadrilla.activa)
       };
-
       const { error } = editId
         ? await supabase.from('cuadrillas').update(payload).eq('id', editId)
         : await supabase.from('cuadrillas').insert([payload]);
-
       if (error) throw error;
-      mostrarAlerta('ok', editId ? 'Cuadrilla actualizada correctamente.' : 'Cuadrilla agregada correctamente.');
+      mostrarAlerta('ok', editId ? 'Cuadrilla actualizada.' : 'Cuadrilla agregada.');
       limpiarFormularios();
-      await cargarTodo();
+      await notificarCambio();
     } catch (err) {
       mostrarAlerta('error', `Error en Cuadrillas: ${err.message}`);
     } finally {
@@ -369,7 +369,6 @@ export default function ModuloConfiguracion({ userEmail }) {
     });
   };
 
-  // ==================== HANDLERS USUARIOS ====================
   const guardarUsuario = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -382,15 +381,13 @@ export default function ModuloConfiguracion({ userEmail }) {
         zona_id: formUsuario.zona_id || null,
         activo: Boolean(formUsuario.activo)
       };
-
       const { error } = editId
         ? await supabase.from('usuarios_autorizados').update(payload).eq('id', editId)
         : await supabase.from('usuarios_autorizados').insert([payload]);
-
       if (error) throw error;
-      mostrarAlerta('ok', editId ? 'Usuario actualizado correctamente.' : 'Usuario autorizado agregado.');
+      mostrarAlerta('ok', editId ? 'Usuario actualizado.' : 'Usuario autorizado.');
       limpiarFormularios();
-      await cargarTodo();
+      await notificarCambio();
     } catch (err) {
       mostrarAlerta('error', `Error en Usuarios: ${err.message}`);
     } finally {
@@ -410,28 +407,25 @@ export default function ModuloConfiguracion({ userEmail }) {
     });
   };
 
-  // ==================== ELIMINACIÓN GENÉRICA ====================
   const eliminarRegistro = async (tabla, id, etiqueta) => {
     const confirmar = window.confirm(
-      `¿Seguro que deseas eliminar "${etiqueta}" de ${tabla}?\n\nNota: Si tiene registros operativos asociados, desactívalo en lugar de eliminarlo.`
+      `¿Seguro que deseas eliminar "${etiqueta}" de ${tabla}?\n\nSi tiene registros operativos asociados, desactívalo en lugar de eliminarlo.`
     );
     if (!confirmar) return;
-
     try {
       const { error } = await supabase.from(tabla).delete().eq('id', id);
       if (error) throw error;
       mostrarAlerta('ok', 'Registro eliminado.');
       if (editId === id) limpiarFormularios();
-      await cargarTodo();
+      await notificarCambio();
     } catch (err) {
       mostrarAlerta(
         'error',
-        `No se pudo eliminar (probablemente tiene historial asociado; edítalo y desactívalo): ${err.message}`
+        `No se pudo eliminar (tiene registros relacionados; edítalo y desactívalo): ${err.message}`
       );
     }
   };
 
-  // Helpers de búsqueda de nombres
   const getEmpresaNombre = (id) => {
     const emp = empresas.find((e) => e.id === id);
     return emp ? emp.nombre_comercial || emp.razon_social : '—';
@@ -443,59 +437,62 @@ export default function ModuloConfiguracion({ userEmail }) {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Encabezado */}
-      <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6 text-slate-100">
+      <div className={`${cardClass} flex flex-wrap items-center justify-between gap-4`}>
         <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-indigo-600">
+          <span className="text-xs font-semibold uppercase tracking-wider text-blue-400">
             Administración Maestra • SuperAdmin
           </span>
-          <h1 className="text-xl font-bold text-slate-900 mt-0.5">
-            Configuración de Empresas, Zonas, Contratos, Cuadrillas y Usuarios
+          <h1 className="text-xl font-bold text-white mt-0.5">
+            Empresas, Zonas, Contratos, Cuadrillas y Usuarios Autorizados
           </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Las fechas de inicio de cada contrato y las cuadrillas activas gobiernan automáticamente la extracción desde Oracle CEDENAR.
+          <p className="text-xs text-slate-400 mt-1">
+            Control de fechas de inicio por contrato y cuadrillas activas para la sincronización de Oracle CEDENAR.
           </p>
         </div>
         <button
+          type="button"
           onClick={cargarTodo}
           disabled={loading}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-sm font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition"
+          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-lg transition cursor-pointer"
         >
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           Actualizar Catálogos
         </button>
       </div>
 
-      {/* Alertas */}
       {mensaje.texto && (
         <div
           className={`p-3.5 rounded-lg border text-sm font-medium flex items-center justify-between ${
             mensaje.tipo === 'error'
-              ? 'bg-red-50 border-red-200 text-red-800'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              ? 'bg-red-950/70 border-red-800 text-red-200'
+              : 'bg-emerald-950/70 border-emerald-800 text-emerald-200'
           }`}
         >
           <span>{mensaje.texto}</span>
-          <button onClick={() => setMensaje({ tipo: '', texto: '' })}>
+          <button
+            type="button"
+            onClick={() => setMensaje({ tipo: '', texto: '' })}
+            className="text-current opacity-80 hover:opacity-100 cursor-pointer"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Navegación interna de tablas */}
-      <div className="flex flex-wrap gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
+      <div className="flex flex-wrap gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800">
         {TABS_CONFIG.map((tab) => {
           const Icon = tab.icon;
           const active = subTab === tab.id;
           return (
             <button
               key={tab.id}
+              type="button"
               onClick={() => cambiarSubTab(tab.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
                 active
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`}
             >
               <Icon className="w-4 h-4" />
@@ -505,90 +502,95 @@ export default function ModuloConfiguracion({ userEmail }) {
         })}
       </div>
 
-      {/* ==================== 1. TAB EMPRESAS ==================== */}
       {subTab === 'empresas' && (
         <div className="space-y-6">
-          <form onSubmit={guardarEmpresa} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <form onSubmit={guardarEmpresa} className={`${cardClass} space-y-4`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
+              <h2 className="text-base font-bold text-white">
                 {editId ? 'Editar Empresa' : 'Nueva Empresa'}
               </h2>
               {editId && (
-                <button type="button" onClick={limpiarFormularios} className="text-xs text-slate-500 hover:text-slate-800">
+                <button
+                  type="button"
+                  onClick={limpiarFormularios}
+                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
                   Cancelar edición
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">NIT *</label>
+                <label className={labelClass}>NIT *</label>
                 <input
                   required
                   value={formEmpresa.nit}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, nit: e.target.value })}
                   placeholder="900123456-1"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Razón Social *</label>
+                <label className={labelClass}>Razón Social *</label>
                 <input
                   required
                   value={formEmpresa.razon_social}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, razon_social: e.target.value })}
                   placeholder="SERVITODO ASOCIADOS S.A.S."
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Comercial</label>
+                <label className={labelClass}>Nombre Comercial</label>
                 <input
                   value={formEmpresa.nombre_comercial}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, nombre_comercial: e.target.value })}
                   placeholder="SERVITODO / BGL"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Teléfono</label>
+                <label className={labelClass}>Teléfono</label>
                 <input
                   value={formEmpresa.telefono}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, telefono: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  placeholder="3001234567"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Dirección</label>
+                <label className={labelClass}>Dirección</label>
                 <input
                   value={formEmpresa.direccion}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, direccion: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  placeholder="Dirección principal"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">URL Logo (opcional)</label>
+                <label className={labelClass}>URL Logo (opcional)</label>
                 <input
                   value={formEmpresa.logo_url}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, logo_url: e.target.value })}
                   placeholder="/logo-servitodo.png"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 />
               </div>
             </div>
             <div className="flex items-center justify-between pt-2">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formEmpresa.activa}
                   onChange={(e) => setFormEmpresa({ ...formEmpresa, activa: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-slate-600 bg-slate-800 text-blue-500"
                 />
                 Empresa Activa
               </label>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
               >
                 {editId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 {editId ? 'Guardar Cambios' : 'Agregar Empresa'}
@@ -596,43 +598,49 @@ export default function ModuloConfiguracion({ userEmail }) {
             </div>
           </form>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-xs border-b">
+          <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-800/95 text-slate-300 uppercase">
                 <tr>
-                  <th className="px-4 py-3">NIT</th>
-                  <th className="px-4 py-3">Razón Social</th>
-                  <th className="px-4 py-3">Nombre Comercial</th>
-                  <th className="px-4 py-3">Teléfono</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="p-3">NIT</th>
+                  <th className="p-3">Razón Social</th>
+                  <th className="p-3">Nombre Comercial</th>
+                  <th className="p-3">Teléfono</th>
+                  <th className="p-3">Estado</th>
+                  <th className="p-3 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {empresas.map((emp) => (
-                  <tr key={emp.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono text-xs">{emp.nit}</td>
-                    <td className="px-4 py-3 font-semibold text-slate-800">{emp.razon_social}</td>
-                    <td className="px-4 py-3">{emp.nombre_comercial || '—'}</td>
-                    <td className="px-4 py-3">{emp.telefono || '—'}</td>
-                    <td className="px-4 py-3">
+                  <tr key={emp.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 font-mono text-slate-200">{emp.nit}</td>
+                    <td className="p-3 font-semibold text-white">{emp.razon_social}</td>
+                    <td className="p-3 text-slate-300">{emp.nombre_comercial || '—'}</td>
+                    <td className="p-3 text-slate-300">{emp.telefono || '—'}</td>
+                    <td className="p-3">
                       {emp.activa ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                        <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
                           <CheckCircle2 className="w-3.5 h-3.5" /> Activa
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-full">
+                        <span className="inline-flex items-center gap-1 font-semibold text-red-400">
                           <XCircle className="w-3.5 h-3.5" /> Inactiva
                         </span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button onClick={() => editarEmpresa(emp)} className="text-indigo-600 hover:text-indigo-900 p-1" title="Editar">
+                    <td className="p-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => editarEmpresa(emp)}
+                        className="text-blue-400 hover:text-blue-300 p-1 cursor-pointer"
+                        title="Editar"
+                      >
                         <Pencil className="w-4 h-4 inline" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => eliminarRegistro('empresas', emp.id, emp.razon_social)}
-                        className="text-red-600 hover:text-red-900 p-1"
+                        className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                         title="Eliminar"
                       >
                         <Trash2 className="w-4 h-4 inline" />
@@ -646,26 +654,31 @@ export default function ModuloConfiguracion({ userEmail }) {
         </div>
       )}
 
-      {/* ==================== 2. TAB ZONAS ==================== */}
       {subTab === 'zonas' && (
         <div className="space-y-6">
-          <form onSubmit={guardarZona} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <form onSubmit={guardarZona} className={`${cardClass} space-y-4`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">{editId ? 'Editar Zona' : 'Nueva Zona Operativa'}</h2>
+              <h2 className="text-base font-bold text-white">
+                {editId ? 'Editar Zona' : 'Nueva Zona Operativa'}
+              </h2>
               {editId && (
-                <button type="button" onClick={limpiarFormularios} className="text-xs text-slate-500 hover:text-slate-800">
+                <button
+                  type="button"
+                  onClick={limpiarFormularios}
+                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
                   Cancelar edición
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Empresa *</label>
+                <label className={labelClass}>Empresa *</label>
                 <select
                   required
                   value={formZona.empresa_id}
                   onChange={(e) => setFormZona({ ...formZona, empresa_id: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="">Seleccione empresa...</option>
                   {empresas.map((e) => (
@@ -676,50 +689,50 @@ export default function ModuloConfiguracion({ userEmail }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Código Zona *</label>
+                <label className={labelClass}>Código Zona *</label>
                 <input
                   required
                   value={formZona.codigo_zona}
                   onChange={(e) => setFormZona({ ...formZona, codigo_zona: e.target.value })}
                   placeholder="ZONA_PASTO"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Zona *</label>
+                <label className={labelClass}>Nombre Zona *</label>
                 <input
                   required
                   value={formZona.nombre}
                   onChange={(e) => setFormZona({ ...formZona, nombre: e.target.value })}
                   placeholder="ZONA PASTO"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">ID Zona Oracle (operating_zone_id)</label>
+                <label className={labelClass}>ID Zona Oracle</label>
                 <input
                   type="number"
                   value={formZona.operating_zone_id_oracle}
                   onChange={(e) => setFormZona({ ...formZona, operating_zone_id_oracle: e.target.value })}
                   placeholder="Ej: 332"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 />
               </div>
             </div>
             <div className="flex items-center justify-between pt-2">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formZona.activa}
                   onChange={(e) => setFormZona({ ...formZona, activa: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-slate-600 bg-slate-800 text-blue-500"
                 />
-                Zona Activa (sincronizar en Oracle)
+                Zona Activa
               </label>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
               >
                 {editId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 {editId ? 'Guardar Cambios' : 'Agregar Zona'}
@@ -727,39 +740,42 @@ export default function ModuloConfiguracion({ userEmail }) {
             </div>
           </form>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-xs border-b">
+          <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-800/95 text-slate-300 uppercase">
                 <tr>
-                  <th className="px-4 py-3">Empresa</th>
-                  <th className="px-4 py-3">Código</th>
-                  <th className="px-4 py-3">Nombre</th>
-                  <th className="px-4 py-3">ID Oracle</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="p-3">Empresa</th>
+                  <th className="p-3">Código</th>
+                  <th className="p-3">Nombre</th>
+                  <th className="p-3">ID Oracle</th>
+                  <th className="p-3">Estado</th>
+                  <th className="p-3 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {zonas.map((z) => (
-                  <tr key={z.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-medium">{getEmpresaNombre(z.empresa_id)}</td>
-                    <td className="px-4 py-3 font-mono text-xs">{z.codigo_zona}</td>
-                    <td className="px-4 py-3 font-semibold text-slate-800">{z.nombre}</td>
-                    <td className="px-4 py-3 font-mono">{z.operating_zone_id_oracle ?? '—'}</td>
-                    <td className="px-4 py-3">
-                      {z.activa ? (
-                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Activa</span>
-                      ) : (
-                        <span className="text-xs font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-full">Inactiva</span>
-                      )}
+                  <tr key={z.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 text-slate-200">{getEmpresaNombre(z.empresa_id)}</td>
+                    <td className="p-3 font-mono text-slate-300">{z.codigo_zona}</td>
+                    <td className="p-3 font-semibold text-white">{z.nombre}</td>
+                    <td className="p-3 font-mono text-blue-400">{z.operating_zone_id_oracle ?? '—'}</td>
+                    <td className="p-3">
+                      <span className={z.activa ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                        {z.activa ? 'Activa' : 'Inactiva'}
+                      </span>
                     </td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button onClick={() => editarZona(z)} className="text-indigo-600 hover:text-indigo-900 p-1">
+                    <td className="p-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => editarZona(z)}
+                        className="text-blue-400 hover:text-blue-300 p-1 cursor-pointer"
+                      >
                         <Pencil className="w-4 h-4 inline" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => eliminarRegistro('zonas', z.id, z.nombre)}
-                        className="text-red-600 hover:text-red-900 p-1"
+                        className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4 inline" />
                       </button>
@@ -772,28 +788,31 @@ export default function ModuloConfiguracion({ userEmail }) {
         </div>
       )}
 
-      {/* ==================== 3. TAB CONTRATOS ==================== */}
       {subTab === 'contratos' && (
         <div className="space-y-6">
-          <form onSubmit={guardarContrato} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <form onSubmit={guardarContrato} className={`${cardClass} space-y-4`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
-                {editId ? 'Editar Contrato' : 'Nuevo Contrato (Define fecha de inicio de extracción)'}
+              <h2 className="text-base font-bold text-white">
+                {editId ? 'Editar Contrato' : 'Nuevo Contrato'}
               </h2>
               {editId && (
-                <button type="button" onClick={limpiarFormularios} className="text-xs text-slate-500 hover:text-slate-800">
+                <button
+                  type="button"
+                  onClick={limpiarFormularios}
+                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
                   Cancelar edición
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Empresa *</label>
+                <label className={labelClass}>Empresa *</label>
                 <select
                   required
                   value={formContrato.empresa_id}
                   onChange={(e) => setFormContrato({ ...formContrato, empresa_id: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="">Seleccione empresa...</option>
                   {empresas.map((e) => (
@@ -804,12 +823,12 @@ export default function ModuloConfiguracion({ userEmail }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Zona *</label>
+                <label className={labelClass}>Zona *</label>
                 <select
                   required
                   value={formContrato.zona_id}
                   onChange={(e) => setFormContrato({ ...formContrato, zona_id: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="">Seleccione zona...</option>
                   {zonas
@@ -822,60 +841,60 @@ export default function ModuloConfiguracion({ userEmail }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Número de Contrato *</label>
+                <label className={labelClass}>Número de Contrato *</label>
                 <input
                   required
                   value={formContrato.numero_contrato}
                   onChange={(e) => setFormContrato({ ...formContrato, numero_contrato: e.target.value })}
                   placeholder="751-2026"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div className="md:col-span-3">
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Objeto / Nombre del Contrato *</label>
+                <label className={labelClass}>Nombre / Objeto del Contrato *</label>
                 <input
                   required
                   value={formContrato.nombre_contrato}
                   onChange={(e) => setFormContrato({ ...formContrato, nombre_contrato: e.target.value })}
                   placeholder="SUSPENSIONES, RECONEXIONES Y RECUPERACIÓN DE CARTERA"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Fecha Inicio Extracción *</label>
+                <label className={labelClass}>Fecha Inicio Extracción *</label>
                 <input
                   type="date"
                   required
                   value={formContrato.fecha_inicio}
                   onChange={(e) => setFormContrato({ ...formContrato, fecha_inicio: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Fecha Fin Contractual *</label>
+                <label className={labelClass}>Fecha Fin Contractual *</label>
                 <input
                   type="date"
                   required
                   value={formContrato.fecha_fin}
                   onChange={(e) => setFormContrato({ ...formContrato, fecha_fin: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 />
               </div>
             </div>
             <div className="flex items-center justify-between pt-2">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formContrato.activo}
                   onChange={(e) => setFormContrato({ ...formContrato, activo: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-slate-600 bg-slate-800 text-blue-500"
                 />
-                Contrato Activo (habilita extracción automática desde su Fecha Inicio hasta hoy)
+                Contrato Activo
               </label>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
               >
                 {editId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 {editId ? 'Guardar Cambios' : 'Agregar Contrato'}
@@ -883,43 +902,48 @@ export default function ModuloConfiguracion({ userEmail }) {
             </div>
           </form>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-xs border-b">
+          <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-800/95 text-slate-300 uppercase">
                 <tr>
-                  <th className="px-4 py-3">Empresa</th>
-                  <th className="px-4 py-3">Zona</th>
-                  <th className="px-4 py-3">Contrato</th>
-                  <th className="px-4 py-3">Nombre</th>
-                  <th className="px-4 py-3">Fecha Inicio</th>
-                  <th className="px-4 py-3">Fecha Fin</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="p-3">Empresa</th>
+                  <th className="p-3">Zona</th>
+                  <th className="p-3">Contrato</th>
+                  <th className="p-3">Nombre</th>
+                  <th className="p-3">Fecha Inicio</th>
+                  <th className="p-3">Fecha Fin</th>
+                  <th className="p-3">Estado</th>
+                  <th className="p-3 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {contratos.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-medium">{getEmpresaNombre(c.empresa_id)}</td>
-                    <td className="px-4 py-3">{getZonaNombre(c.zona_id)}</td>
-                    <td className="px-4 py-3 font-mono font-bold text-indigo-700">{c.numero_contrato}</td>
-                    <td className="px-4 py-3 max-w-xs truncate" title={c.nombre_contrato}>{c.nombre_contrato}</td>
-                    <td className="px-4 py-3 font-mono text-xs font-semibold text-emerald-700">{c.fecha_inicio}</td>
-                    <td className="px-4 py-3 font-mono text-xs">{c.fecha_fin}</td>
-                    <td className="px-4 py-3">
-                      {c.activo ? (
-                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Activo</span>
-                      ) : (
-                        <span className="text-xs font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-full">Inactivo</span>
-                      )}
+                  <tr key={c.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 text-slate-200">{getEmpresaNombre(c.empresa_id)}</td>
+                    <td className="p-3 text-slate-300">{getZonaNombre(c.zona_id)}</td>
+                    <td className="p-3 font-mono font-bold text-blue-400">{c.numero_contrato}</td>
+                    <td className="p-3 max-w-xs truncate text-slate-200" title={c.nombre_contrato}>
+                      {c.nombre_contrato}
                     </td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button onClick={() => editarContrato(c)} className="text-indigo-600 hover:text-indigo-900 p-1">
+                    <td className="p-3 font-mono text-emerald-400 font-semibold">{c.fecha_inicio}</td>
+                    <td className="p-3 font-mono text-slate-300">{c.fecha_fin}</td>
+                    <td className="p-3">
+                      <span className={c.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                        {c.activo ? 'Activo' : 'Inactivo'}
+                      </span>
+                    </td>
+                    <td className="p-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => editarContrato(c)}
+                        className="text-blue-400 hover:text-blue-300 p-1 cursor-pointer"
+                      >
                         <Pencil className="w-4 h-4 inline" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => eliminarRegistro('contratos', c.id, c.numero_contrato)}
-                        className="text-red-600 hover:text-red-900 p-1"
+                        className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4 inline" />
                       </button>
@@ -932,28 +956,31 @@ export default function ModuloConfiguracion({ userEmail }) {
         </div>
       )}
 
-      {/* ==================== 4. TAB CUADRILLAS ==================== */}
       {subTab === 'cuadrillas' && (
         <div className="space-y-6">
-          <form onSubmit={guardarCuadrilla} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <form onSubmit={guardarCuadrilla} className={`${cardClass} space-y-4`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
-                {editId ? 'Editar Cuadrilla' : 'Agregar Nueva Cuadrilla'}
+              <h2 className="text-base font-bold text-white">
+                {editId ? 'Editar Cuadrilla' : 'Agregar Cuadrilla'}
               </h2>
               {editId && (
-                <button type="button" onClick={limpiarFormularios} className="text-xs text-slate-500 hover:text-slate-800">
+                <button
+                  type="button"
+                  onClick={limpiarFormularios}
+                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
                   Cancelar edición
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Zona *</label>
+                <label className={labelClass}>Zona *</label>
                 <select
                   required
                   value={formCuadrilla.zona_id}
                   onChange={(e) => setFormCuadrilla({ ...formCuadrilla, zona_id: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="">Seleccione zona...</option>
                   {zonas.map((z) => (
@@ -964,75 +991,82 @@ export default function ModuloConfiguracion({ userEmail }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Código Cuadrilla *</label>
+                <label className={labelClass}>Código Cuadrilla *</label>
                 <input
                   required
                   value={formCuadrilla.codigo_cuadrilla}
                   onChange={(e) => setFormCuadrilla({ ...formCuadrilla, codigo_cuadrilla: e.target.value })}
                   placeholder="CUAD-01"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Cuadrilla *</label>
+                <label className={labelClass}>Nombre Cuadrilla *</label>
                 <input
                   required
                   value={formCuadrilla.nombre}
                   onChange={(e) => setFormCuadrilla({ ...formCuadrilla, nombre: e.target.value })}
                   placeholder="CUADRILLA TUMACO 01"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">ID Unidad Oracle (operating_unit_id) *</label>
+                <label className={labelClass}>ID Unidad Oracle *</label>
                 <input
                   type="number"
                   required
                   value={formCuadrilla.operating_unit_id_oracle}
-                  onChange={(e) => setFormCuadrilla({ ...formCuadrilla, operating_unit_id_oracle: e.target.value })}
+                  onChange={(e) =>
+                    setFormCuadrilla({ ...formCuadrilla, operating_unit_id_oracle: e.target.value })
+                  }
                   placeholder="Ej: 4521"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Líder</label>
+                <label className={labelClass}>Nombre Líder</label>
                 <input
                   value={formCuadrilla.lider_nombre}
                   onChange={(e) => setFormCuadrilla({ ...formCuadrilla, lider_nombre: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  placeholder="Nombre del líder"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Cédula Líder</label>
+                <label className={labelClass}>Cédula Líder</label>
                 <input
                   value={formCuadrilla.lider_cedula}
-                  onChange={(e) => setFormCuadrilla({ ...formCuadrilla, lider_cedula: e.target.value.replace(/\D/g, '') })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  onChange={(e) =>
+                    setFormCuadrilla({ ...formCuadrilla, lider_cedula: e.target.value.replace(/\D/g, '') })
+                  }
+                  placeholder="Solo números"
+                  className={inputClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Placa Vehículo</label>
+                <label className={labelClass}>Placa Vehículo</label>
                 <input
                   value={formCuadrilla.placa_vehiculo}
                   onChange={(e) => setFormCuadrilla({ ...formCuadrilla, placa_vehiculo: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  placeholder="ABC123"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
             </div>
             <div className="flex items-center justify-between pt-2">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formCuadrilla.activa}
                   onChange={(e) => setFormCuadrilla({ ...formCuadrilla, activa: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-slate-600 bg-slate-800 text-blue-500"
                 />
-                Cuadrilla Activa (incluir en sincronización automática de Oracle)
+                Cuadrilla Activa
               </label>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
               >
                 {editId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 {editId ? 'Guardar Cambios' : 'Agregar Cuadrilla'}
@@ -1040,45 +1074,48 @@ export default function ModuloConfiguracion({ userEmail }) {
             </div>
           </form>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-xs border-b">
+          <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-800/95 text-slate-300 uppercase">
                 <tr>
-                  <th className="px-4 py-3">Zona</th>
-                  <th className="px-4 py-3">Código</th>
-                  <th className="px-4 py-3">Nombre</th>
-                  <th className="px-4 py-3">ID Oracle</th>
-                  <th className="px-4 py-3">Líder</th>
-                  <th className="px-4 py-3">Placa</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="p-3">Zona</th>
+                  <th className="p-3">Código</th>
+                  <th className="p-3">Nombre</th>
+                  <th className="p-3">ID Oracle</th>
+                  <th className="p-3">Líder</th>
+                  <th className="p-3">Placa</th>
+                  <th className="p-3">Estado</th>
+                  <th className="p-3 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {cuadrillas.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-medium">{getZonaNombre(c.zona_id)}</td>
-                    <td className="px-4 py-3 font-mono text-xs">{c.codigo_cuadrilla}</td>
-                    <td className="px-4 py-3 font-semibold text-slate-800">{c.nombre}</td>
-                    <td className="px-4 py-3 font-mono font-bold text-indigo-700">{c.operating_unit_id_oracle ?? '—'}</td>
-                    <td className="px-4 py-3 text-xs">
+                  <tr key={c.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 text-slate-200">{getZonaNombre(c.zona_id)}</td>
+                    <td className="p-3 font-mono text-slate-300">{c.codigo_cuadrilla}</td>
+                    <td className="p-3 font-semibold text-white">{c.nombre}</td>
+                    <td className="p-3 font-mono font-bold text-blue-400">{c.operating_unit_id_oracle ?? '—'}</td>
+                    <td className="p-3 text-slate-300">
                       {c.lider_nombre || '—'} {c.lider_cedula ? `(${c.lider_cedula})` : ''}
                     </td>
-                    <td className="px-4 py-3 font-mono text-xs">{c.placa_vehiculo || '—'}</td>
-                    <td className="px-4 py-3">
-                      {c.activa ? (
-                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Activa</span>
-                      ) : (
-                        <span className="text-xs font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-full">Inactiva</span>
-                      )}
+                    <td className="p-3 font-mono text-slate-300">{c.placa_vehiculo || '—'}</td>
+                    <td className="p-3">
+                      <span className={c.activa ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                        {c.activa ? 'Activa' : 'Inactiva'}
+                      </span>
                     </td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button onClick={() => editarCuadrilla(c)} className="text-indigo-600 hover:text-indigo-900 p-1">
+                    <td className="p-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => editarCuadrilla(c)}
+                        className="text-blue-400 hover:text-blue-300 p-1 cursor-pointer"
+                      >
                         <Pencil className="w-4 h-4 inline" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => eliminarRegistro('cuadrillas', c.id, c.nombre)}
-                        className="text-red-600 hover:text-red-900 p-1"
+                        className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4 inline" />
                       </button>
@@ -1091,48 +1128,52 @@ export default function ModuloConfiguracion({ userEmail }) {
         </div>
       )}
 
-      {/* ==================== 5. TAB USUARIOS AUTORIZADOS ==================== */}
       {subTab === 'usuarios' && (
         <div className="space-y-6">
-          <form onSubmit={guardarUsuario} className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4">
+          <form onSubmit={guardarUsuario} className={`${cardClass} space-y-4`}>
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-800">
-                {editId ? 'Editar Usuario Autorizado' : 'Autorizar Nuevo Usuario (Google Login)'}
+              <h2 className="text-base font-bold text-white">
+                {editId ? 'Editar Usuario Autorizado' : 'Autorizar Nuevo Usuario'}
               </h2>
               {editId && (
-                <button type="button" onClick={limpiarFormularios} className="text-xs text-slate-500 hover:text-slate-800">
+                <button
+                  type="button"
+                  onClick={limpiarFormularios}
+                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
                   Cancelar edición
                 </button>
               )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Correo Google (Email) *</label>
+                <label className={labelClass}>Correo Google (Email) *</label>
                 <input
                   type="email"
                   required
                   value={formUsuario.email}
                   onChange={(e) => setFormUsuario({ ...formUsuario, email: e.target.value })}
                   placeholder="usuario@gmail.com"
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm lowercase"
+                  className={`${inputClass} lowercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Nombre Completo *</label>
+                <label className={labelClass}>Nombre Completo *</label>
                 <input
                   required
                   value={formUsuario.nombre_completo}
                   onChange={(e) => setFormUsuario({ ...formUsuario, nombre_completo: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm uppercase"
+                  placeholder="NOMBRE COMPLETO"
+                  className={`${inputClass} uppercase`}
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Rol *</label>
+                <label className={labelClass}>Rol *</label>
                 <select
                   required
                   value={formUsuario.rol}
                   onChange={(e) => setFormUsuario({ ...formUsuario, rol: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="ADMIN">ADMIN</option>
                   <option value="COORDINADOR">COORDINADOR</option>
@@ -1140,11 +1181,11 @@ export default function ModuloConfiguracion({ userEmail }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Empresa Asignada</label>
+                <label className={labelClass}>Empresa Asignada</label>
                 <select
                   value={formUsuario.empresa_id}
                   onChange={(e) => setFormUsuario({ ...formUsuario, empresa_id: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="">Todas / Sin restricción</option>
                   {empresas.map((e) => (
@@ -1155,11 +1196,11 @@ export default function ModuloConfiguracion({ userEmail }) {
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Zona Asignada</label>
+                <label className={labelClass}>Zona Asignada</label>
                 <select
                   value={formUsuario.zona_id}
                   onChange={(e) => setFormUsuario({ ...formUsuario, zona_id: e.target.value })}
-                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
+                  className={inputClass}
                 >
                   <option value="">Todas las zonas</option>
                   {zonas
@@ -1173,19 +1214,19 @@ export default function ModuloConfiguracion({ userEmail }) {
               </div>
             </div>
             <div className="flex items-center justify-between pt-2">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700">
+              <label className="inline-flex items-center gap-2 text-sm text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formUsuario.activo}
                   onChange={(e) => setFormUsuario({ ...formUsuario, activo: e.target.checked })}
-                  className="rounded border-slate-300"
+                  className="rounded border-slate-600 bg-slate-800 text-blue-500"
                 />
-                Usuario Activo (puede ingresar a la aplicación)
+                Usuario Activo
               </label>
               <button
                 type="submit"
                 disabled={saving}
-                className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg text-sm font-semibold"
+                className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
               >
                 {editId ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                 {editId ? 'Guardar Cambios' : 'Autorizar Usuario'}
@@ -1193,43 +1234,52 @@ export default function ModuloConfiguracion({ userEmail }) {
             </div>
           </form>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase text-xs border-b">
+          <div className="bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-800/95 text-slate-300 uppercase">
                 <tr>
-                  <th className="px-4 py-3">Correo</th>
-                  <th className="px-4 py-3">Nombre</th>
-                  <th className="px-4 py-3">Rol</th>
-                  <th className="px-4 py-3">Empresa</th>
-                  <th className="px-4 py-3">Zona</th>
-                  <th className="px-4 py-3">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="p-3">Correo</th>
+                  <th className="p-3">Nombre</th>
+                  <th className="p-3">Rol</th>
+                  <th className="p-3">Empresa</th>
+                  <th className="p-3">Zona</th>
+                  <th className="p-3">Estado</th>
+                  <th className="p-3 text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-slate-800">
                 {usuarios.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-mono text-xs font-semibold">{u.email}</td>
-                    <td className="px-4 py-3 font-medium text-slate-800">{u.nombre_completo}</td>
-                    <td className="px-4 py-3">
-                      <span className="text-xs font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">{u.rol}</span>
+                  <tr key={u.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 font-mono font-semibold text-white">{u.email}</td>
+                    <td className="p-3 text-slate-200">{u.nombre_completo}</td>
+                    <td className="p-3">
+                      <span className="font-bold px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800">
+                        {u.rol}
+                      </span>
                     </td>
-                    <td className="px-4 py-3 text-xs">{u.empresa_id ? getEmpresaNombre(u.empresa_id) : 'Todas'}</td>
-                    <td className="px-4 py-3 text-xs">{u.zona_id ? getZonaNombre(u.zona_id) : 'Todas'}</td>
-                    <td className="px-4 py-3">
-                      {u.activo ? (
-                        <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">Activo</span>
-                      ) : (
-                        <span className="text-xs font-semibold text-red-700 bg-red-50 px-2 py-0.5 rounded-full">Inactivo</span>
-                      )}
+                    <td className="p-3 text-slate-300">
+                      {u.empresa_id ? getEmpresaNombre(u.empresa_id) : 'Todas'}
                     </td>
-                    <td className="px-4 py-3 text-right space-x-2">
-                      <button onClick={() => editarUsuario(u)} className="text-indigo-600 hover:text-indigo-900 p-1">
+                    <td className="p-3 text-slate-300">
+                      {u.zona_id ? getZonaNombre(u.zona_id) : 'Todas'}
+                    </td>
+                    <td className="p-3">
+                      <span className={u.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                        {u.activo ? 'Activo' : 'Inactivo'}
+                      </span>
+                    </td>
+                    <td className="p-3 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => editarUsuario(u)}
+                        className="text-blue-400 hover:text-blue-300 p-1 cursor-pointer"
+                      >
                         <Pencil className="w-4 h-4 inline" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => eliminarRegistro('usuarios_autorizados', u.id, u.email)}
-                        className="text-red-600 hover:text-red-900 p-1"
+                        className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4 inline" />
                       </button>
