@@ -4,17 +4,6 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { CheckCircle2, Clock, Plus, Filter, RotateCcw } from 'lucide-react';
 
-function normalizarFechaISO(valor) {
-  if (!valor) return '';
-  const str = String(valor).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.slice(0, 10);
-  }
-  const d = new Date(str);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
-}
-
 async function urlAbase64(url) {
   if (!url) return null;
   try {
@@ -36,11 +25,12 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   const hoyBogota = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 
   const [fechaFiltro, setFechaFiltro] = useState(hoyBogota);
+  const [tipoFechaFiltro, setTipoFechaFiltro] = useState('ASIGNACION'); // 'ASIGNACION' | 'LEGALIZACION' | 'CUALQUIERA'
   const [contratoVigente, setContratoVigente] = useState(null);
   const [ordenesFecha, setOrdenesFecha] = useState([]);
   const [cargandoOrdenes, setCargandoOrdenes] = useState(false);
 
-  // Filtros sobre las órdenes asignadas del día (incluye ejecutadas por defecto)
+  // Filtros sobre las órdenes del día seleccionado (incluye ejecutadas por defecto)
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
   const [filtroActividad, setFiltroActividad] = useState('TODAS');
   const [filtroEstado, setFiltroEstado] = useState('TODOS');
@@ -56,7 +46,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     if (usuario?.nombre && !responsable) {
       setResponsable(usuario.nombre);
     }
-  }, [usuario]);
+  }, [usuario, responsable]);
 
   useEffect(() => {
     if (!zonaActiva) return;
@@ -66,7 +56,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   useEffect(() => {
     if (!zonaActiva || !fechaFiltro) return;
     cargarOrdenesParaSectorizar();
-  }, [zonaActiva, fechaFiltro]);
+  }, [zonaActiva, fechaFiltro, tipoFechaFiltro]);
 
   async function cargarContratoYActas() {
     const [{ data: contratosZona }, { data: actas }] = await Promise.all([
@@ -107,28 +97,33 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   async function cargarOrdenesParaSectorizar() {
     setCargandoOrdenes(true);
-    const inicioVentana = `${fechaFiltro}T00:00:00-06:00`;
-    const finVentana = `${fechaFiltro}T23:59:59-04:00`;
+    const inicioVentana = `${fechaFiltro}T00:00:00-05:00`;
+    const finVentana = `${fechaFiltro}T23:59:59.999-05:00`;
 
-    const { data, error } = await supabase
+    let query = supabase
       .from('ordenes_operativas')
-      .select('order_id, contrato, cuadrilla_id, desunidad, actividad_folio, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion')
+      .select(
+        'order_id, contrato, cuadrilla_id, desunidad, actividad_folio, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion'
+      )
       .eq('zona_id', zonaActiva.zona_id)
-      .gte('fecha_asignacion', inicioVentana)
-      .lte('fecha_asignacion', finVentana)
       .order('desunidad', { ascending: true })
       .order('order_id', { ascending: true })
       .limit(5000);
 
-    if (!error) {
-      const exactasDelDia = (data || []).filter(
-        (o) => normalizarFechaISO(o.fecha_asignacion) === fechaFiltro
-      );
-      setOrdenesFecha(exactasDelDia);
+    if (tipoFechaFiltro === 'ASIGNACION') {
+      query = query.gte('fecha_asignacion', inicioVentana).lte('fecha_asignacion', finVentana);
+    } else if (tipoFechaFiltro === 'LEGALIZACION') {
+      query = query
+        .gte('fecha_legalizacion', inicioVentana)
+        .lte('fecha_legalizacion', finVentana);
     } else {
-      setOrdenesFecha([]);
+      query = query.or(
+        `and(fecha_asignacion.gte.${inicioVentana},fecha_asignacion.lte.${finVentana}),and(fecha_legalizacion.gte.${inicioVentana},fecha_legalizacion.lte.${finVentana})`
+      );
     }
 
+    const { data, error } = await query;
+    setOrdenesFecha(!error ? data || [] : []);
     setFiltroCuadrilla('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
@@ -271,7 +266,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       ids.join(' - ')
     ]);
 
-    // 1. Logo y datos de la empresa en la columna izquierda (hasta x = 78)
     let xEmpresa = 14;
     if (logoBase64) {
       try {
@@ -293,7 +287,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       doc.text(`NIT: ${nitEmpresa}`, xEmpresa, 21);
     }
 
-    // 2. Título del formato centrado en la franja media (x entre 82 y 162)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.text(
@@ -303,22 +296,26 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       { align: 'center', maxWidth: 78 }
     );
 
-    // 3. Metadatos del formato a la derecha (x = 166)
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.text('CÓDIGO: FT-OP-005', 166, 12.5);
     doc.text('VERSIÓN: V1', 166, 17);
     doc.text(`No: ${String(consecutivo).padStart(5, '0')}`, 166, 21.5);
 
-    // Línea divisoria del encabezado
     doc.setDrawColor(148, 163, 184);
     doc.setLineWidth(0.3);
     doc.line(14, 25, 198, 25);
 
-    // Metadatos del Contrato y Zona
+    const etiquetaFechaPdf =
+      tipoFechaFiltro === 'LEGALIZACION'
+        ? 'FECHA LEG.'
+        : tipoFechaFiltro === 'CUALQUIERA'
+          ? 'FECHA ASIG/LEG'
+          : 'FECHA ASIG.';
+
     doc.setFontSize(8.5);
     doc.setFont('helvetica', 'bold');
-    doc.text(`FECHA: ${fechaStr}`, 14, 30.5);
+    doc.text(`${etiquetaFechaPdf}: ${fechaStr}`, 14, 30.5);
     doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 72, 30.5);
     doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 142, 30.5);
     doc.text(`TOTAL ÓRDENES: ${listaOrdenes.length}`, 174, 30.5);
@@ -376,6 +373,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   }
 
   function resetearFiltrosDia() {
+    setTipoFechaFiltro('ASIGNACION');
     setFiltroCuadrilla('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
@@ -384,7 +382,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   return (
     <div className="space-y-6">
-      {/* Panel de Generación Diaria FT-OP-005 con Filtros */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1">
@@ -405,13 +402,25 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Fecha Asignación</label>
+              <label className="block text-xs text-slate-400 mb-1">Fecha</label>
               <input
                 type="date"
                 value={fechaFiltro}
                 onChange={(e) => setFechaFiltro(e.target.value)}
                 className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
               />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Criterio de Fecha</label>
+              <select
+                value={tipoFechaFiltro}
+                onChange={(e) => setTipoFechaFiltro(e.target.value)}
+                className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
+              >
+                <option value="ASIGNACION">Fecha de Asignación</option>
+                <option value="LEGALIZACION">Fecha de Legalización</option>
+                <option value="CUALQUIERA">Asignación o Legalización en la fecha</option>
+              </select>
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Responsable Entrega</label>
@@ -436,7 +445,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
           </div>
         </div>
 
-        {/* Filtros de selección para las órdenes asignadas del día */}
         <div className="pt-3 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs items-end">
           <div>
             <label className="block text-slate-400 mb-1">Cuadrilla</label>
@@ -506,14 +514,13 @@ export default function ModuloP005({ zonaActiva, usuario }) {
           </div>
         </div>
 
-        {/* Vista previa de órdenes filtradas y resumen por cuadrilla */}
         <div className="pt-2 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <Filter size={13} className="text-blue-400" />
               {cargandoOrdenes
-                ? 'Consultando órdenes asignadas...'
-                : `Órdenes seleccionadas para el PDF: ${ordenesFiltradas.length} de ${ordenesFecha.length} asignadas el ${fechaFiltro} (${resumenCuadrillas.length} cuadrillas)`}
+                ? 'Consultando órdenes...'
+                : `Órdenes seleccionadas para el PDF: ${ordenesFiltradas.length} de ${ordenesFecha.length} en la fecha ${fechaFiltro} (${resumenCuadrillas.length} cuadrillas)`}
             </span>
           </div>
 
@@ -546,7 +553,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                 {ordenesFiltradas.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="p-5 text-center text-slate-400">
-                      No hay órdenes asignadas en esta fecha con el filtro actual.
+                      No hay órdenes en esta fecha con el filtro actual.
                     </td>
                   </tr>
                 ) : (
@@ -571,7 +578,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         </div>
       </div>
 
-      {/* Historial de Actas y Control de Custodia (5 años) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           <div className="p-4 border-b border-slate-800 font-semibold text-sm">
@@ -602,7 +608,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
           </div>
         </div>
 
-        {/* Checklist de Recepción Física de Actas */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           <div className="p-4 border-b border-slate-800 font-semibold text-sm">
             {actaSeleccionada
