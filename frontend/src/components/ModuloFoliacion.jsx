@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { supabase } from '../lib/supabaseClient';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { FileDown, Layers, Calendar, Hash, CheckCircle2, AlertCircle } from 'lucide-react';
+import { FileDown, Layers, Calendar, Hash, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
 const MESES_ES = [
   'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
@@ -75,10 +76,47 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
   const [fechaDesde, setFechaDesde] = useState(hoyBogota);
   const [fechaHasta, setFechaHasta] = useState(hoyBogota);
+  const [ordenesFoliacion, setOrdenesFoliacion] = useState([]);
+  const [cargando, setCargando] = useState(false);
+
   const [folioInicialSusp, setFolioInicialSusp] = useState(1);
   const [folioInicialSeg, setFolioInicialSeg] = useState(1);
   const [folioInicialRec, setFolioInicialRec] = useState(1);
   const [folioInicialVis, setFolioInicialVis] = useState(1);
+
+  useEffect(() => {
+    if (!zonaActiva?.zona_id) return;
+    cargarOrdenesLegalizadas();
+  }, [zonaActiva?.zona_id, fechaDesde, fechaHasta]);
+
+  async function cargarOrdenesLegalizadas() {
+    setCargando(true);
+    try {
+      const inicioBase = fechaDesde || fechaHasta || hoyBogota;
+      const finBase = fechaHasta || fechaDesde || hoyBogota;
+      // Ventana ampliada en UTC para cubrir todo el rango en America/Bogota (-05:00)
+      const inicioIso = `${inicioBase}T00:00:00-05:00`;
+      const finIso = `${finBase}T23:59:59.999-05:00`;
+
+      const { data, error } = await supabase
+        .from('ordenes_operativas')
+        .select('order_id, contrato, desunidad, actividad_folio, actividad_desc, estado_orden, fecha_legalizacion')
+        .eq('zona_id', zonaActiva.zona_id)
+        .not('fecha_legalizacion', 'is', null)
+        .gte('fecha_legalizacion', inicioIso)
+        .lte('fecha_legalizacion', finIso)
+        .order('order_id', { ascending: true })
+        .limit(10000);
+
+      if (!error && Array.isArray(data)) {
+        setOrdenesFoliacion(data);
+      } else {
+        setOrdenesFoliacion(ordenes);
+      }
+    } finally {
+      setCargando(false);
+    }
+  }
 
   const { gruposPorTipo, estadisticas } = useMemo(() => {
     const suspensiones = [];
@@ -88,7 +126,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     let cerradasLegalizadas = 0;
     let enRangoCerradas = 0;
 
-    ordenes.forEach((o) => {
+    ordenesFoliacion.forEach((o) => {
       if (!esOrdenCerradaRealizada(o)) return;
       cerradasLegalizadas += 1;
 
@@ -122,12 +160,12 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         VISITAS: visitas.sort(ordenarFn)
       },
       estadisticas: {
-        recibidasProp: ordenes.length,
+        consultadas: ordenesFoliacion.length,
         cerradasLegalizadas,
         enRangoCerradas
       }
     };
-  }, [ordenes, fechaDesde, fechaHasta]);
+  }, [ordenesFoliacion, fechaDesde, fechaHasta]);
 
   function generarPdfFoliado(tipo, listaOrdenes, folioInicio) {
     if (!listaOrdenes || listaOrdenes.length === 0) {
@@ -267,18 +305,29 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               Foliación de Actas por Fecha de Legalización — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Grupos por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>: Suspensiones, Seguimientos, Reconexiones y Visitas de Recuperación de Cartera.
+              Consulta directa por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>: Suspensiones, Seguimientos, Reconexiones y Visitas de Recuperación de Cartera.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={descargarTodosLosArchivos}
-            disabled={totalGeneral === 0}
-            className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-4 py-2.5 rounded-lg cursor-pointer"
-          >
-            <FileDown size={15} /> Descargar Archivos ({totalGeneral} órdenes)
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={cargarOrdenesLegalizadas}
+              disabled={cargando}
+              className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium px-3 py-2.5 rounded-lg cursor-pointer"
+            >
+              <RefreshCw size={14} className={cargando ? 'animate-spin' : ''} />
+              {cargando ? 'Consultando...' : 'Recargar rango'}
+            </button>
+            <button
+              type="button"
+              onClick={descargarTodosLosArchivos}
+              disabled={totalGeneral === 0}
+              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-4 py-2.5 rounded-lg cursor-pointer"
+            >
+              <FileDown size={15} /> Descargar Archivos ({totalGeneral} órdenes)
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800 text-xs">
@@ -310,13 +359,13 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-3.5 py-2.5 text-[11px] text-slate-400 flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1 text-slate-300">
             <AlertCircle size={13} className="text-blue-400" />
-            En memoria: <strong className="text-white">{estadisticas.recibidasProp}</strong>
+            Consultadas en rango: <strong className="text-white">{estadisticas.consultadas}</strong>
           </span>
           <span>
             Cerradas c/ legalización: <strong className="text-slate-200">{estadisticas.cerradasLegalizadas}</strong>
           </span>
           <span>
-            En rango seleccionado: <strong className="text-emerald-300">{estadisticas.enRangoCerradas}</strong>
+            A foliarse en rango: <strong className="text-emerald-300">{estadisticas.enRangoCerradas}</strong>
           </span>
         </div>
       </div>
@@ -466,7 +515,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 text-xs text-slate-400 flex items-start gap-2.5">
         <CheckCircle2 size={16} className="text-emerald-400 shrink-0 mt-0.5" />
         <div>
-          Si <strong className="text-slate-200">En memoria</strong> es menor al total de órdenes de la zona en Supabase, corre <code className="text-slate-200">python etl/sync_cedenar.py</code> y revisa el límite de consulta en el componente padre.
+          Grupos organizados por <strong className="text-slate-200">fecha_legalizacion</strong> sobre órdenes en estado{' '}
+          <strong className="text-slate-200">Cerrada</strong>, consultadas directamente para el rango seleccionado y ordenadas por <strong className="text-slate-200">NRO_ORDEN</strong>.
         </div>
       </div>
     </div>
