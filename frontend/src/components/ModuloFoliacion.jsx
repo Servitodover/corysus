@@ -31,12 +31,27 @@ function formatearFechaCorta(isoDate) {
 }
 
 // Clasifica la orden en una de las 3 categorías solicitadas
-function clasificarActividad(actividadStr) {
-  const txt = String(actividadStr || '').toUpperCase();
+function clasificarActividad(o) {
+  const txt = `${o.actividad_clasificada || ''} ${o.actividad_folio || ''} ${o.actividad_desc || ''}`.toUpperCase();
   if (txt.includes('SEGUIMIENTO')) return 'SEGUIMIENTO';
   if (txt.includes('RECONEX')) return 'RECONEXION';
   if (txt.includes('SUSPEN')) return 'SUSPENSION';
   return 'OTRO';
+}
+
+function normalizarEstado(valor) {
+  return String(valor || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+// Solo actividades realizadas válidas: estado "Cerrada" y con fecha_legalizacion diligenciada
+function esOrdenCerradaRealizada(o) {
+  const estado = normalizarEstado(o.estado_orden);
+  if (!estado || estado.includes('ANUL')) return false;
+  return estado.includes('CERRAD') && Boolean(o.fecha_legalizacion);
 }
 
 export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
@@ -44,33 +59,32 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
   const [fechaDesde, setFechaDesde] = useState(hoyBogota);
   const [fechaHasta, setFechaHasta] = useState(hoyBogota);
-  const [campoFecha, setCampoFecha] = useState('fecha_legalizacion'); // 'fecha_legalizacion' o 'fecha_asignacion'
   const [folioInicialSusp, setFolioInicialSusp] = useState(1);
   const [folioInicialSeg, setFolioInicialSeg] = useState(1);
   const [folioInicialRec, setFolioInicialRec] = useState(1);
 
-  // Filtrar órdenes en el rango y separarlas en los 3 grupos
+  // Agrupar y ordenar estrictamente por fecha_legalizacion y NRO_ORDEN ascendente
   const gruposPorTipo = useMemo(() => {
     const suspensiones = [];
     const seguimientos = [];
     const reconexiones = [];
 
     ordenes.forEach((o) => {
-      const rawFecha = o[campoFecha] || o.fecha_asignacion;
-      const iso = extraerFechaISO(rawFecha);
-      if (!iso) return;
-      if (fechaDesde && iso < fechaDesde) return;
-      if (fechaHasta && iso > fechaHasta) return;
+      if (!esOrdenCerradaRealizada(o)) return;
 
-      const tipo = clasificarActividad(o.actividad_folio);
-      const item = { ...o, _fechaISO: iso };
+      const isoLegalizacion = extraerFechaISO(o.fecha_legalizacion);
+      if (!isoLegalizacion) return;
+      if (fechaDesde && isoLegalizacion < fechaDesde) return;
+      if (fechaHasta && isoLegalizacion > fechaHasta) return;
+
+      const tipo = clasificarActividad(o);
+      const item = { ...o, _fechaISO: isoLegalizacion };
 
       if (tipo === 'SUSPENSION') suspensiones.push(item);
       else if (tipo === 'SEGUIMIENTO') seguimientos.push(item);
       else if (tipo === 'RECONEXION') reconexiones.push(item);
     });
 
-    // Ordenar cada grupo primero por fecha y luego estrictamente por NRO_ORDEN ascendente
     const ordenarFn = (a, b) => {
       if (a._fechaISO !== b._fechaISO) {
         return a._fechaISO.localeCompare(b._fechaISO);
@@ -83,11 +97,11 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       SEGUIMIENTO: seguimientos.sort(ordenarFn),
       RECONEXION: reconexiones.sort(ordenarFn)
     };
-  }, [ordenes, fechaDesde, fechaHasta, campoFecha]);
+  }, [ordenes, fechaDesde, fechaHasta]);
 
   function generarPdfFoliado(tipo, listaOrdenes, folioInicio) {
     if (!listaOrdenes || listaOrdenes.length === 0) {
-      alert(`No hay órdenes de ${tipo} en el rango de fechas seleccionado.`);
+      alert(`No hay órdenes de ${tipo} cerradas y con fecha_legalizacion en el rango seleccionado.`);
       return;
     }
 
@@ -112,24 +126,25 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     const config = titulosMap[tipo];
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
 
-    // Agrupar las órdenes por cada día (manteniendo el orden ascendente por NRO_ORDEN dentro de cada día)
+    // Agrupar las órdenes por fecha_legalizacion (cada día en su propio grupo y página)
     const porDia = new Map();
     listaOrdenes.forEach((o) => {
       if (!porDia.has(o._fechaISO)) porDia.set(o._fechaISO, []);
       porDia.get(o._fechaISO).push(o);
     });
 
+    const fechasOrdenadas = Array.from(porDia.keys()).sort((a, b) => a.localeCompare(b));
     let folioActual = Number(folioInicio) || 1;
     let primeraPagina = true;
 
-    for (const [fechaISO, ordenesDia] of porDia.entries()) {
-      // Salto de página obligatorio para cada día diferente
+    for (const fechaISO of fechasOrdenadas) {
+      const ordenesDia = porDia.get(fechaISO) || [];
+
       if (!primeraPagina) {
         doc.addPage();
       }
       primeraPagina = false;
 
-      // Garantizar orden por NRO_ORDEN dentro del día
       ordenesDia.sort((a, b) => (Number(a.order_id) || 0) - (Number(b.order_id) || 0));
 
       const tituloDia = `${config.tituloBase} ${formatearFechaTitulo(fechaISO)}`;
@@ -171,15 +186,14 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           halign: 'center'
         },
         columnStyles: {
-          0: { cellWidth: 22, halign: 'center', fontStyle: 'bold' }, // NRO_ORDEN
-          1: { cellWidth: 22, halign: 'center' },                    // CONTRATO
-          2: { cellWidth: 78, halign: 'left' },                      // DESUNIDAD
-          3: { cellWidth: 32, halign: 'center' },                    // ACTIVIDAD
-          4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' }, // FOLIO
-          5: { cellWidth: 22, halign: 'center' }                     // FECHA
+          0: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 22, halign: 'center' },
+          2: { cellWidth: 78, halign: 'left' },
+          3: { cellWidth: 32, halign: 'center' },
+          4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+          5: { cellWidth: 22, halign: 'center' }
         },
         didDrawPage: () => {
-          // Título idéntico al formato adjunto en la parte superior de cada página del día
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(11);
           doc.setTextColor(0, 0, 0);
@@ -211,16 +225,15 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
   return (
     <div className="space-y-6">
-      {/* Configuración de Rango y Parámetros de Foliación */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="font-bold text-base text-white flex items-center gap-2">
               <Layers size={18} className="text-blue-400" />
-              Foliación de Actas por Actividad y Día — {zonaActiva?.zona_nombre}
+              Foliación de Actas por Fecha de Legalización — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Ordenado por <strong>NRO_ORDEN</strong>, con <strong>salto de página por cada día</strong> y archivos separados por tipo de actividad.
+              Grupos organizados por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>, ordenadas por <strong>NRO_ORDEN</strong> y con salto de página por día.
             </p>
           </div>
 
@@ -234,10 +247,10 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-800 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800 text-xs">
           <div>
             <label className="block text-slate-400 mb-1 flex items-center gap-1">
-              <Calendar size={13} /> Fecha Desde
+              <Calendar size={13} /> Fecha Legalización Desde
             </label>
             <input
               type="date"
@@ -249,7 +262,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
           <div>
             <label className="block text-slate-400 mb-1 flex items-center gap-1">
-              <Calendar size={13} /> Fecha Hasta
+              <Calendar size={13} /> Fecha Legalización Hasta
             </label>
             <input
               type="date"
@@ -258,24 +271,10 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white"
             />
           </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">Fecha base para agrupar días</label>
-            <select
-              value={campoFecha}
-              onChange={(e) => setCampoFecha(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white"
-            >
-              <option value="fecha_legalizacion">Fecha de Legalización / Ejecución</option>
-              <option value="fecha_asignacion">Fecha de Asignación</option>
-            </select>
-          </div>
         </div>
       </div>
 
-      {/* Tarjetas independientes para los 3 archivos PDF */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {/* 1. Archivo de Suspensiones */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800">
@@ -311,7 +310,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           </button>
         </div>
 
-        {/* 2. Archivo de Seguimiento a Suspensiones */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
@@ -347,7 +345,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           </button>
         </div>
 
-        {/* 3. Archivo de Reconexiones */}
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
@@ -384,13 +381,11 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
-      {/* Nota de verificación sobre clasificación */}
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 text-xs text-slate-400 flex items-start gap-2.5">
         <CheckCircle2 size={16} className="text-emerald-400 shrink-0 mt-0.5" />
         <div>
-          Cada archivo PDF generado incluirá un salto de página automático al cambiar de fecha, encabezado superior con el formato{' '}
-          <strong className="text-slate-200">ACTAS DE [TIPO] [DÍA MES DE AÑO]</strong> y las columnas{' '}
-          <strong className="text-slate-200">NRO_ORDEN | CONTRATO | DESUNIDAD | ACTIVIDAD | FOLIO | FECHA</strong> ordenadas ascendentemente por número de orden.
+          Grupos organizados por <strong className="text-slate-200">fecha_legalizacion</strong>, filtrando únicamente órdenes en estado{' '}
+          <strong className="text-slate-200">Cerrada</strong> con fecha de legalización y ordenando ascendentemente por <strong className="text-slate-200">NRO_ORDEN</strong>[cite: 6, 11].
         </div>
       </div>
     </div>
