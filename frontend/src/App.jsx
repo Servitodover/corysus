@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { supabase } from './lib/supabaseClient';
 import * as XLSX from 'xlsx';
 import ModuloP005 from './components/ModuloP005';
+import ModuloSectorizacionFT005 from './components/ModuloSectorizacionFT005';
 import ModuloFoliacion from './components/ModuloFoliacion';
 import ModuloCustodiaElementos from './components/ModuloCustodiaElementos';
 import ModuloCruceReconexiones from './components/ModuloCruceReconexiones';
@@ -82,6 +83,21 @@ export default function App() {
     .toLowerCase();
 
   const esSuperAdmin = correoUsuario === SUPERADMIN_EMAIL;
+
+  const empresaActiva = useMemo(
+    () => ({
+      nombre: zonaActiva?.empresa_nombre || '',
+      nit: zonaActiva?.nit || '',
+      logo_url: zonaActiva?.logo_url || ''
+    }),
+    [zonaActiva]
+  );
+
+  const nombreUsuarioConectado =
+    contexto?.usuario?.nombre ||
+    session?.user?.user_metadata?.full_name ||
+    session?.user?.email ||
+    'USUARIO CONECTADO';
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -465,6 +481,9 @@ export default function App() {
         <button onClick={() => setTab('ordenes')} className={tabClass(tab === 'ordenes')}>
           <ClipboardList size={16} /> Órdenes CEDENAR ({totalEnBd})
         </button>
+        <button onClick={() => setTab('sectorizacion')} className={tabClass(tab === 'sectorizacion')}>
+          <MapPin size={16} /> Sectorización FT-OP-005
+        </button>
         <button onClick={() => setTab('p005')} className={tabClass(tab === 'p005')}>
           <FileText size={16} /> Actas FT-OP-005 (Custodia 5 años)
         </button>
@@ -492,6 +511,15 @@ export default function App() {
 
         {tab === 'cruce' && (
           <ModuloCruceReconexiones ordenes={ordenes} zonaActiva={zonaActiva} />
+        )}
+
+        {tab === 'sectorizacion' && (
+          <ModuloSectorizacionFT005
+            ordenes={ordenes}
+            zonaActiva={zonaActiva}
+            empresaActiva={empresaActiva}
+            usuarioConectado={nombreUsuarioConectado}
+          />
         )}
 
         {tab === 'ordenes' && (
