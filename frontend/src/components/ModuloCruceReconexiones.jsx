@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { GitCompare, Search, FileSpreadsheet, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import { supabase } from '../lib/supabaseClient';
 
 function obtenerTimestamp(o) {
   const raw =
