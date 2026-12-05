@@ -8,7 +8,21 @@ function normalizarTexto(txt) {
   return String(txt || '')
     .trim()
     .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .replace(/\s+/g, ' ');
+}
+
+function clasificarGrupoPdf(orden) {
+  const folio = normalizarTexto(orden?.actividad_folio);
+  const desc = normalizarTexto(orden?.actividad_desc);
+  const clasif = normalizarTexto(orden?.actividad_clasificada);
+  const texto = `${folio} ${desc} ${clasif}`;
+
+  if (folio === 'RECONEXION' || texto.includes('RECONEX')) {
+    return 'RECONEXIONES';
+  }
+  return 'SUSPENSIONES_SEGUIMIENTOS';
 }
 
 function esCuadrillaGeneral(orden, zonaActiva, contratoVigente) {
@@ -58,10 +72,9 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
   }, [hoyBogota]);
 
-  // Rango sobre Fecha de Asignación (por defecto desde ayer para capturar asignaciones posteriores al corte de las 5:00 p. m.)
   const [fechaDesde, setFechaDesde] = useState(ayerBogota);
   const [fechaHasta, setFechaHasta] = useState(hoyBogota);
-  const [estadoImpresion, setEstadoImpresion] = useState('NO_IMPRESAS'); // 'NO_IMPRESAS' | 'TODAS' | 'IMPRESAS'
+  const [estadoImpresion, setEstadoImpresion] = useState('NO_IMPRESAS');
 
   const [contratoVigente, setContratoVigente] = useState(null);
   const [ordenesFecha, setOrdenesFecha] = useState([]);
@@ -142,7 +155,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     let query = supabase
       .from('ordenes_operativas')
       .select(
-        'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, actividad_folio, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion, impreso_p005, fecha_impresion_p005, acta_p005_id'
+        'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion, impreso_p005, fecha_impresion_p005, acta_p005_id'
       )
       .eq('zona_id', zonaActiva.zona_id)
       .gte('fecha_asignacion', inicioVentana)
@@ -225,7 +238,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     contratoVigente
   ]);
 
-  // Solo las órdenes de cuadrillas operativas se marcan como impresas; la bolsa general queda abierta
   const ordenesOperativasImprimibles = useMemo(
     () => ordenesFiltradas.filter((o) => !esCuadrillaGeneral(o, zonaActiva, contratoVigente)),
     [ordenesFiltradas, zonaActiva, contratoVigente]
@@ -324,7 +336,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
       if (errActa) throw errActa;
 
-      // Guardamos en detalle las órdenes de cuadrillas operativas con su fotografía (snapshot) de auditoría
       const detallesInsert = ordenesOperativasImprimibles
         .filter((o) => o.cuadrilla_id)
         .map((o) => ({
@@ -358,22 +369,9 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     }
   }
 
-  async function imprimirPdfP005(consecutivo, fechaStr, listaOrdenes) {
-    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
-
-    const nombreEmpresa =
-      contratoVigente?.empresa_nombre ||
-      zonaActiva?.empresa_nombre ||
-      'SERVITODO ASOCIADOS S.A.S.';
-    const nitEmpresa = contratoVigente?.nit || zonaActiva?.nit || '';
-    const logoUrl =
-      contratoVigente?.logo_url ||
-      zonaActiva?.logo_url ||
-      `${window.location.origin}/logo-servitodo.png`;
-    const logoBase64 = await urlAbase64(logoUrl);
-
+  function construirFilasPorCuadrilla(subLista) {
     const porCuadrilla = {};
-    listaOrdenes.forEach((o) => {
+    subLista.forEach((o) => {
       const esBolsa = esCuadrillaGeneral(o, zonaActiva, contratoVigente);
       const baseNombre = (o.desunidad || 'SIN CUADRILLA').trim();
       const key = esBolsa ? `${baseNombre} (RELACIÓN SIN ENTREGAR)` : baseNombre;
@@ -381,12 +379,22 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       porCuadrilla[key].push(o.order_id);
     });
 
-    const filasTabla = Object.entries(porCuadrilla).map(([cuadrilla, ids]) => [
+    return Object.entries(porCuadrilla).map(([cuadrilla, ids]) => [
       cuadrilla,
       ids.length,
       ids.join(' - ')
     ]);
+  }
 
+  function dibujarEncabezadoHoja(doc, {
+    consecutivo,
+    fechaStr,
+    nombreEmpresa,
+    nitEmpresa,
+    logoBase64,
+    tituloTipo,
+    totalTipo
+  }) {
     let xEmpresa = 14;
     if (logoBase64) {
       try {
@@ -411,7 +419,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     doc.text(
-      'SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO',
+      `SECTORIZACIÓN DE ACTIVIDADES — ${tituloTipo}`,
       122,
       13.5,
       { align: 'center', maxWidth: 78 }
@@ -437,7 +445,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     doc.text(`FECHA ASIG.: ${textoRango}`, 14, 30.5);
     doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 78, 30.5);
     doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 140, 30.5);
-    doc.text(`TOTAL: ${listaOrdenes.length}`, 178, 30.5);
+    doc.text(`TOTAL: ${totalTipo}`, 178, 30.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
@@ -449,19 +457,72 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       14,
       contratoVigente?.nombre_contrato ? 41 : 36
     );
+  }
 
-    autoTable(doc, {
-      startY: contratoVigente?.nombre_contrato ? 45 : 40,
-      head: [['CUADRILLA', 'CANT.', 'ÓRDENES ASIGNADAS / SECTOR']],
-      body: filasTabla,
-      theme: 'grid',
-      styles: { fontSize: 8, cellPadding: 2.5, valign: 'middle' },
-      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
-      columnStyles: {
-        0: { cellWidth: 55, fontStyle: 'bold' },
-        1: { cellWidth: 15, halign: 'center' },
-        2: { cellWidth: 114 }
+  async function imprimirPdfP005(consecutivo, fechaStr, listaOrdenes) {
+    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+
+    const nombreEmpresa =
+      contratoVigente?.empresa_nombre ||
+      zonaActiva?.empresa_nombre ||
+      'SERVITODO ASOCIADOS S.A.S.';
+    const nitEmpresa = contratoVigente?.nit || zonaActiva?.nit || '';
+    const logoUrl =
+      contratoVigente?.logo_url ||
+      zonaActiva?.logo_url ||
+      `${window.location.origin}/logo-servitodo.png`;
+    const logoBase64 = await urlAbase64(logoUrl);
+
+    const ordenesSuspSeg = listaOrdenes.filter(
+      (o) => clasificarGrupoPdf(o) === 'SUSPENSIONES_SEGUIMIENTOS'
+    );
+    const ordenesRecon = listaOrdenes.filter(
+      (o) => clasificarGrupoPdf(o) === 'RECONEXIONES'
+    );
+
+    const hojas = [
+      {
+        tituloTipo: 'SEGUIMIENTOS Y SUSPENSIONES',
+        ordenes: ordenesSuspSeg
+      },
+      {
+        tituloTipo: 'RECONEXIONES',
+        ordenes: ordenesRecon
       }
+    ].filter((h) => h.ordenes.length > 0);
+
+    const startYBase = contratoVigente?.nombre_contrato ? 45 : 40;
+
+    hojas.forEach((hoja, idx) => {
+      if (idx > 0) {
+        doc.addPage('letter', 'portrait');
+      }
+
+      dibujarEncabezadoHoja(doc, {
+        consecutivo,
+        fechaStr,
+        nombreEmpresa,
+        nitEmpresa,
+        logoBase64,
+        tituloTipo: hoja.tituloTipo,
+        totalTipo: hoja.ordenes.length
+      });
+
+      const filasTabla = construirFilasPorCuadrilla(hoja.ordenes);
+
+      autoTable(doc, {
+        startY: startYBase,
+        head: [['CUADRILLA', 'CANT.', 'ÓRDENES ASIGNADAS / SECTOR']],
+        body: filasTabla,
+        theme: 'grid',
+        styles: { fontSize: 8, cellPadding: 2.5, valign: 'middle' },
+        headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+        columnStyles: {
+          0: { cellWidth: 55, fontStyle: 'bold' },
+          1: { cellWidth: 15, halign: 'center' },
+          2: { cellWidth: 114 }
+        }
+      });
     });
 
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
@@ -518,7 +579,8 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               • Empresa:{' '}
               <strong className="text-emerald-400">
                 {contratoVigente?.empresa_nombre || zonaActiva?.empresa_nombre}
-              </strong>
+              </strong>{' '}
+              • PDF en hojas separadas: Seguimientos/Suspensiones y Reconexiones
             </p>
           </div>
 
