@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { FileDown, Layers, Calendar, Hash, CheckCircle2 } from 'lucide-react';
+import { FileDown, Layers, Calendar, Hash, CheckCircle2, AlertCircle } from 'lucide-react';
 
 const MESES_ES = [
   'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
@@ -17,14 +17,12 @@ function extraerFechaISO(valor) {
   return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 }
 
-// Formato para el título: "05 JULIO DE 2022"
 function formatearFechaTitulo(isoDate) {
   const [anio, mes, dia] = isoDate.split('-');
   const nombreMes = MESES_ES[Number(mes) - 1] || '';
   return `${dia} ${nombreMes} DE ${anio}`;
 }
 
-// Formato corto para la columna FECHA: "05/07/22"
 function formatearFechaCorta(isoDate) {
   const [anio, mes, dia] = isoDate.split('-');
   return `${dia}/${mes}/${anio.slice(-2)}`;
@@ -38,41 +36,36 @@ function normalizarTexto(valor) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
-// Clasifica sin usar actividad_clasificada (que agrupa varias actividades en un mismo texto)
 function clasificarActividad(o) {
   const folio = normalizarTexto(o.actividad_folio);
   const desc = normalizarTexto(o.actividad_desc);
+  const combinado = `${folio} ${desc}`;
 
-  if (folio === 'RECONEXION' || desc.includes('RECONEX')) {
+  if (combinado.includes('VISITA') || combinado.includes('RECUPE')) {
+    return 'VISITAS';
+  }
+  if (folio === 'RECONEXION' || folio.includes('RECONEX') || desc.includes('RECONEX')) {
     return 'RECONEXION';
   }
-  if (desc.includes('SEGUIMIENTO')) {
+  if (desc.includes('SEGUIMIENTO') || folio.includes('SEGUIMIENTO')) {
     return 'SEGUIMIENTO';
   }
-  if (folio === 'SUSPENSION' || desc.includes('SUSPEN')) {
+  if (folio === 'SUSPENSION' || folio.includes('SUSPEN') || desc.includes('SUSPEN')) {
     return 'SUSPENSION';
   }
   return 'OTRO';
 }
 
 function obtenerEtiquetaActividadFila(o, tipoGrupo) {
+  if (tipoGrupo === 'VISITAS') return 'VISITAS RECUPERACION CARTERA';
   if (tipoGrupo === 'SEGUIMIENTO') return 'SEGUIMIENTO A LA SUSPENSION';
   if (tipoGrupo === 'RECONEXION') return 'RECONEXION';
   if (tipoGrupo === 'SUSPENSION') return 'SUSPENSION';
   return String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
 }
 
-function normalizarEstado(valor) {
-  return String(valor || '')
-    .trim()
-    .toUpperCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
-}
-
-// Solo actividades realizadas válidas: estado "Cerrada" y con fecha_legalizacion diligenciada
 function esOrdenCerradaRealizada(o) {
-  const estado = normalizarEstado(o.estado_orden);
+  const estado = normalizarTexto(o.estado_orden);
   if (!estado || estado.includes('ANUL')) return false;
   return estado.includes('CERRAD') && Boolean(o.fecha_legalizacion);
 }
@@ -85,27 +78,33 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   const [folioInicialSusp, setFolioInicialSusp] = useState(1);
   const [folioInicialSeg, setFolioInicialSeg] = useState(1);
   const [folioInicialRec, setFolioInicialRec] = useState(1);
+  const [folioInicialVis, setFolioInicialVis] = useState(1);
 
-  // Agrupar y ordenar estrictamente por fecha_legalizacion y NRO_ORDEN ascendente
-  const gruposPorTipo = useMemo(() => {
+  const { gruposPorTipo, estadisticas } = useMemo(() => {
     const suspensiones = [];
     const seguimientos = [];
     const reconexiones = [];
+    const visitas = [];
+    let cerradasLegalizadas = 0;
+    let enRangoCerradas = 0;
 
     ordenes.forEach((o) => {
       if (!esOrdenCerradaRealizada(o)) return;
+      cerradasLegalizadas += 1;
 
       const isoLegalizacion = extraerFechaISO(o.fecha_legalizacion);
       if (!isoLegalizacion) return;
       if (fechaDesde && isoLegalizacion < fechaDesde) return;
       if (fechaHasta && isoLegalizacion > fechaHasta) return;
 
+      enRangoCerradas += 1;
       const tipo = clasificarActividad(o);
       const item = { ...o, _fechaISO: isoLegalizacion };
 
       if (tipo === 'SUSPENSION') suspensiones.push(item);
       else if (tipo === 'SEGUIMIENTO') seguimientos.push(item);
       else if (tipo === 'RECONEXION') reconexiones.push(item);
+      else if (tipo === 'VISITAS') visitas.push(item);
     });
 
     const ordenarFn = (a, b) => {
@@ -116,9 +115,17 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     };
 
     return {
-      SUSPENSION: suspensiones.sort(ordenarFn),
-      SEGUIMIENTO: seguimientos.sort(ordenarFn),
-      RECONEXION: reconexiones.sort(ordenarFn)
+      gruposPorTipo: {
+        SUSPENSION: suspensiones.sort(ordenarFn),
+        SEGUIMIENTO: seguimientos.sort(ordenarFn),
+        RECONEXION: reconexiones.sort(ordenarFn),
+        VISITAS: visitas.sort(ordenarFn)
+      },
+      estadisticas: {
+        recibidasProp: ordenes.length,
+        cerradasLegalizadas,
+        enRangoCerradas
+      }
     };
   }, [ordenes, fechaDesde, fechaHasta]);
 
@@ -140,13 +147,16 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       RECONEXION: {
         tituloBase: 'ACTAS DE RECONEXION',
         archivo: 'FOLIOS_RECONEXION'
+      },
+      VISITAS: {
+        tituloBase: 'ACTAS DE VISITAS RECUPERACION CARTERA',
+        archivo: 'FOLIOS_VISITAS_RECUPERACION_CARTERA'
       }
     };
 
     const config = titulosMap[tipo];
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
 
-    // Agrupar las órdenes por fecha_legalizacion (cada día en su propio grupo y página)
     const porDia = new Map();
     listaOrdenes.forEach((o) => {
       if (!porDia.has(o._fechaISO)) porDia.set(o._fechaISO, []);
@@ -208,8 +218,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         columnStyles: {
           0: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
           1: { cellWidth: 22, halign: 'center' },
-          2: { cellWidth: 70, halign: 'left' },
-          3: { cellWidth: 40, halign: 'center' },
+          2: { cellWidth: 68, halign: 'left' },
+          3: { cellWidth: 42, halign: 'center' },
           4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
           5: { cellWidth: 22, halign: 'center' }
         },
@@ -236,12 +246,16 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     if (gruposPorTipo.RECONEXION.length > 0) {
       generarPdfFoliado('RECONEXION', gruposPorTipo.RECONEXION, folioInicialRec);
     }
+    if (gruposPorTipo.VISITAS.length > 0) {
+      generarPdfFoliado('VISITAS', gruposPorTipo.VISITAS, folioInicialVis);
+    }
   }
 
   const totalGeneral =
     gruposPorTipo.SUSPENSION.length +
     gruposPorTipo.SEGUIMIENTO.length +
-    gruposPorTipo.RECONEXION.length;
+    gruposPorTipo.RECONEXION.length +
+    gruposPorTipo.VISITAS.length;
 
   return (
     <div className="space-y-6">
@@ -253,7 +267,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               Foliación de Actas por Fecha de Legalización — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Grupos organizados por <strong>fecha_legalizacion</strong> distinguiendo <strong>SUSPENSION</strong>, <strong>RECONEXION</strong> y <strong>SEGUIMIENTO A LA SUSPENSION</strong> sobre órdenes <strong>Cerrada</strong>.
+              Grupos por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>: Suspensiones, Seguimientos, Reconexiones y Visitas de Recuperación de Cartera.
             </p>
           </div>
 
@@ -263,7 +277,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             disabled={totalGeneral === 0}
             className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold px-4 py-2.5 rounded-lg cursor-pointer"
           >
-            <FileDown size={15} /> Descargar los 3 Archivos ({totalGeneral} órdenes)
+            <FileDown size={15} /> Descargar Archivos ({totalGeneral} órdenes)
           </button>
         </div>
 
@@ -292,9 +306,22 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             />
           </div>
         </div>
+
+        <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-3.5 py-2.5 text-[11px] text-slate-400 flex flex-wrap items-center gap-4">
+          <span className="inline-flex items-center gap-1 text-slate-300">
+            <AlertCircle size={13} className="text-blue-400" />
+            En memoria: <strong className="text-white">{estadisticas.recibidasProp}</strong>
+          </span>
+          <span>
+            Cerradas c/ legalización: <strong className="text-slate-200">{estadisticas.cerradasLegalizadas}</strong>
+          </span>
+          <span>
+            En rango seleccionado: <strong className="text-emerald-300">{estadisticas.enRangoCerradas}</strong>
+          </span>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800">
@@ -326,7 +353,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             disabled={gruposPorTipo.SUSPENSION.length === 0}
             className="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-medium py-2.5 rounded-lg cursor-pointer"
           >
-            <FileDown size={15} /> Generar PDF Suspensiones ({gruposPorTipo.SUSPENSION.length})
+            <FileDown size={15} /> Generar PDF ({gruposPorTipo.SUSPENSION.length})
           </button>
         </div>
 
@@ -335,7 +362,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
               Archivo 2 • Seguimientos
             </span>
-            <h4 className="font-bold text-sm text-white">ACTAS DE SEGUIMIENTO A LA SUSPENSIÓN</h4>
+            <h4 className="font-bold text-sm text-white">ACTAS DE SEGUIMIENTO</h4>
             <p className="text-xs text-slate-400">
               Órdenes encontradas: <strong className="text-white">{gruposPorTipo.SEGUIMIENTO.length}</strong>
             </p>
@@ -361,7 +388,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             disabled={gruposPorTipo.SEGUIMIENTO.length === 0}
             className="w-full flex items-center justify-center gap-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-medium py-2.5 rounded-lg cursor-pointer"
           >
-            <FileDown size={15} /> Generar PDF Seguimientos ({gruposPorTipo.SEGUIMIENTO.length})
+            <FileDown size={15} /> Generar PDF ({gruposPorTipo.SEGUIMIENTO.length})
           </button>
         </div>
 
@@ -396,7 +423,42 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             disabled={gruposPorTipo.RECONEXION.length === 0}
             className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-medium py-2.5 rounded-lg cursor-pointer"
           >
-            <FileDown size={15} /> Generar PDF Reconexiones ({gruposPorTipo.RECONEXION.length})
+            <FileDown size={15} /> Generar PDF ({gruposPorTipo.RECONEXION.length})
+          </button>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
+          <div className="space-y-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-800">
+              Archivo 4 • Visitas Cartera
+            </span>
+            <h4 className="font-bold text-sm text-white">VISITAS RECUPERACIÓN CARTERA</h4>
+            <p className="text-xs text-slate-400">
+              Órdenes encontradas: <strong className="text-white">{gruposPorTipo.VISITAS.length}</strong>
+            </p>
+            <div className="pt-2">
+              <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
+                <Hash size={12} /> Folio Inicial
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={folioInicialVis}
+                onChange={(e) => setFolioInicialVis(Number(e.target.value))}
+                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono"
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              generarPdfFoliado('VISITAS', gruposPorTipo.VISITAS, folioInicialVis)
+            }
+            disabled={gruposPorTipo.VISITAS.length === 0}
+            className="w-full flex items-center justify-center gap-2 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-white text-xs font-medium py-2.5 rounded-lg cursor-pointer"
+          >
+            <FileDown size={15} /> Generar PDF ({gruposPorTipo.VISITAS.length})
           </button>
         </div>
       </div>
@@ -404,8 +466,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-4 text-xs text-slate-400 flex items-start gap-2.5">
         <CheckCircle2 size={16} className="text-emerald-400 shrink-0 mt-0.5" />
         <div>
-          Grupos organizados por <strong className="text-slate-200">fecha_legalizacion</strong>, filtrando únicamente órdenes en estado{' '}
-          <strong className="text-slate-200">Cerrada</strong> con fecha de legalización y ordenando ascendentemente por <strong className="text-slate-200">NRO_ORDEN</strong>[cite: 6, 11].
+          Si <strong className="text-slate-200">En memoria</strong> es menor al total de órdenes de la zona en Supabase, corre <code className="text-slate-200">python etl/sync_cedenar.py</code> y revisa el límite de consulta en el componente padre.
         </div>
       </div>
     </div>
