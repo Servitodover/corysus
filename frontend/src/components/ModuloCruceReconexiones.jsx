@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { GitCompare, Search, FileSpreadsheet, CheckCircle2, Clock } from 'lucide-react';
+import { GitCompare, Search, FileSpreadsheet, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 
 function obtenerTimestamp(o) {
   const raw =
@@ -29,7 +30,13 @@ function normalizarTexto(val) {
 }
 
 function obtenerTecnico(o) {
-  return (o.nombre_tecnico || o.usuario_legaliza || o.desunidad || 'SIN TÉCNICO').trim();
+  const nom = String(o.nombre_tecnico || '').trim();
+  if (nom) return nom;
+  const usr = String(o.usuario_legaliza || '').trim();
+  if (usr) return usr;
+  const uni = String(o.desunidad || '').trim();
+  if (uni) return uni;
+  return 'SIN TÉCNICO';
 }
 
 function obtenerCiclo(o) {
@@ -46,61 +53,91 @@ function obtenerEtiquetaCiclo(o) {
   return desc ? `${cod} - ${desc}` : cod;
 }
 
-function clasificarActividad(o) {
+function clasificarFolio(o) {
   const folio = normalizarTexto(o.actividad_folio);
   const desc = normalizarTexto(o.actividad_desc);
-  const clasif = normalizarTexto(o.actividad_clasificada);
 
-  if (
-    folio === 'RECONEXION' ||
-    folio.includes('RECONEX') ||
-    desc.includes('RECONEX') ||
-    clasif.includes('RECONEX')
-  ) {
-    return 'RECONEXION';
-  }
-  if (desc.includes('SEGUIMIENTO') || folio.includes('SEGUIMIENTO')) {
-    return 'SEGUIMIENTO';
-  }
-  if (
-    folio === 'SUSPENSION' ||
-    folio.includes('SUSPEN') ||
-    desc.includes('SUSPEN') ||
-    clasif.includes('SUSPEN')
-  ) {
+  if (folio === 'RECONEXION') return 'RECONEXION';
+  if (folio === 'SUSPENSION') {
+    if (`${desc} ${folio}`.includes('SEGUIMIENTO')) return 'SEGUIMIENTO';
     return 'SUSPENSION';
   }
   return 'OTRA';
 }
 
-function coincidePorProductoOContrato(orig, rec) {
-  const prodOrig = String(orig.producto ?? '').trim();
-  const prodRec = String(rec.producto ?? '').trim();
-
-  if (prodOrig && prodRec) {
-    return prodOrig === prodRec;
-  }
-
-  const contOrig = String(orig.contrato ?? '').trim();
-  const contRec = String(rec.contrato ?? '').trim();
-  return Boolean(contOrig && contRec && contOrig === contRec);
-}
-
 export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
+  const [registrosZona, setRegistrosZona] = useState([]);
+  const [cargando, setCargando] = useState(false);
+  const [errorCarga, setErrorCarga] = useState('');
+
   const [busqueda, setBusqueda] = useState('');
   const [filtroCiclo, setFiltroCiclo] = useState('TODOS');
   const [filtroTipoOrigen, setFiltroTipoOrigen] = useState('TODOS'); // 'TODOS' | 'SUSPENSION' | 'SEGUIMIENTO'
   const [filtroTecnicoOrigen, setFiltroTecnicoOrigen] = useState('TODOS');
   const [estadoReconexion, setEstadoReconexion] = useState('TODOS'); // 'TODOS' | 'CON_RECONEXION' | 'SIN_RECONEXION'
 
+  async function cargarOrdenesZona() {
+    const zonaId = zonaActiva?.zona_id || zonaActiva?.id;
+    if (!zonaId) {
+      setRegistrosZona(ordenes);
+      return;
+    }
+
+    setCargando(true);
+    setErrorCarga('');
+
+    try {
+      const acumulado = [];
+      const tamPagina = 1000;
+      let desde = 0;
+      let seguir = true;
+
+      while (seguir) {
+        const { data, error } = await supabase
+          .from('ordenes_operativas')
+          .select(
+            'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+          )
+          .eq('zona_id', zonaId)
+          .in('actividad_folio', ['SUSPENSION', 'RECONEXION', 'suspension', 'reconexion'])
+          .order('order_id', { ascending: true })
+          .range(desde, desde + tamPagina - 1);
+
+        if (error) throw error;
+
+        if (data && data.length > 0) {
+          acumulado.push(...data);
+          desde += tamPagina;
+          if (data.length < tamPagina) seguir = false;
+        } else {
+          seguir = false;
+        }
+      }
+
+      setRegistrosZona(acumulado);
+    } catch (err) {
+      console.error('Error cargando órdenes para cruce:', err);
+      setErrorCarga(err.message || 'Error al consultar órdenes en Supabase');
+      setRegistrosZona(ordenes);
+    } finally {
+      setCargando(false);
+    }
+  }
+
+  useEffect(() => {
+    cargarOrdenesZona();
+  }, [zonaActiva?.zona_id, zonaActiva?.id]);
+
+  const fuenteDatos = registrosZona.length > 0 ? registrosZona : ordenes;
+
   const { paresOrigenReconexion, conteoInsumos } = useMemo(() => {
-    const origenes = []; // Suspensiones + Seguimientos
+    const origenes = []; // SUSPENSION + SEGUIMIENTO
     const reconexiones = [];
     let totalSusp = 0;
     let totalSeg = 0;
 
-    for (const o of ordenes) {
-      const tipo = clasificarActividad(o);
+    for (const o of fuenteDatos) {
+      const tipo = clasificarFolio(o);
       if (tipo === 'SUSPENSION') {
         totalSusp += 1;
         origenes.push({ ...o, _tipoOrigen: 'SUSPENSION' });
@@ -112,25 +149,37 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       }
     }
 
-    reconexiones.sort((a, b) => obtenerTimestamp(a) - obtenerTimestamp(b));
+    // Indexar reconexiones por producto ordenadas cronológicamente (equivalente al ROW_NUMBER del SQL)
+    const mapaReconexionesPorProducto = new Map();
+    for (const rec of reconexiones) {
+      const prod = rec.producto !== null && rec.producto !== undefined ? String(rec.producto).trim() : '';
+      if (!prod) continue;
+      if (!mapaReconexionesPorProducto.has(prod)) {
+        mapaReconexionesPorProducto.set(prod, []);
+      }
+      mapaReconexionesPorProducto.get(prod).push(rec);
+    }
 
-    const usadasIds = new Set();
+    for (const lista of mapaReconexionesPorProducto.values()) {
+      lista.sort((a, b) => {
+        const diff = obtenerTimestamp(a) - obtenerTimestamp(b);
+        if (diff !== 0) return diff;
+        return Number(a.order_id || 0) - Number(b.order_id || 0);
+      });
+    }
 
     const pares = origenes.map((orig) => {
       const tOrig = obtenerTimestamp(orig);
+      const prodOrig =
+        orig.producto !== null && orig.producto !== undefined ? String(orig.producto).trim() : '';
+
+      const candidatas = prodOrig ? mapaReconexionesPorProducto.get(prodOrig) || [] : [];
 
       const reconEncontrada =
-        reconexiones.find((rec) => {
-          if (usadasIds.has(rec.order_id)) return false;
-          if (!coincidePorProductoOContrato(orig, rec)) return false;
-
+        candidatas.find((rec) => {
           const tRec = obtenerTimestamp(rec);
-          return tRec >= tOrig;
+          return tOrig === 0 || tRec === 0 || tRec >= tOrig;
         }) || null;
-
-      if (reconEncontrada) {
-        usadasIds.add(reconEncontrada.order_id);
-      }
 
       const tRec = reconEncontrada ? obtenerTimestamp(reconEncontrada) : null;
       const diasTranscurridos =
@@ -140,6 +189,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
       return {
         id: `${orig.order_id}_${reconEncontrada?.order_id || 'SIN'}`,
+        zonaOperativaDesc: orig.zona_operativa_desc || zonaActiva?.zona_nombre || '',
         ciclo: obtenerCiclo(orig),
         cicloEtiqueta: obtenerEtiquetaCiclo(orig),
         descripcionCiclo: orig.descripcion_ciclo || '',
@@ -152,35 +202,44 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         cuadrillaOrigen: orig.desunidad || '-',
         tecnicoOrigen: obtenerTecnico(orig),
         estadoOrigen: orig.estado_orden || '-',
-        fechaOrigen: orig.fecha_legalizacion || orig.fecha_asignacion || null,
+        fechaOrigen:
+          orig.fecha_legalizacion ||
+          orig.fecha_cambio_estado ||
+          orig.final_ejecucion ||
+          orig.fecha_asignacion ||
+          null,
         tieneReconexion: Boolean(reconEncontrada),
         ordenReconexion: reconEncontrada?.order_id || null,
         cuadrillaReconexion: reconEncontrada?.desunidad || '-',
-        tecnicoReconexion: reconEncontrada ? obtenerTecnico(reconEncontrada) : '-',
+        tecnicoReconexion: reconEncontrada ? obtenerTecnico(reconEncontrada) : 'SIN TÉCNICO',
         estadoReconexion: reconEncontrada?.estado_orden || 'Sin reconexión',
         fechaReconexion: reconEncontrada
-          ? reconEncontrada.fecha_legalizacion || reconEncontrada.fecha_asignacion || null
+          ? reconEncontrada.fecha_legalizacion ||
+            reconEncontrada.fecha_cambio_estado ||
+            reconEncontrada.final_ejecucion ||
+            reconEncontrada.fecha_asignacion ||
+            null
           : null,
         diasTranscurridos
       };
     });
 
     pares.sort((a, b) => {
-      const ta = a.fechaOrigen ? new Date(a.fechaOrigen).getTime() : 0;
-      const tb = b.fechaOrigen ? new Date(b.fechaOrigen).getTime() : 0;
-      return tb - ta;
+      const cmpCiclo = a.ciclo.localeCompare(b.ciclo, 'es', { numeric: true });
+      if (cmpCiclo !== 0) return cmpCiclo;
+      return Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0);
     });
 
     return {
       paresOrigenReconexion: pares,
       conteoInsumos: {
-        totalOrdenesProp: ordenes.length,
+        totalOrdenesProp: fuenteDatos.length,
         totalSuspensiones: totalSusp,
         totalSeguimientos: totalSeg,
         totalReconexiones: reconexiones.length
       }
     };
-  }, [ordenes]);
+  }, [fuenteDatos, zonaActiva?.zona_nombre]);
 
   const ciclosDisponibles = useMemo(() => {
     const mapa = new Map();
@@ -250,6 +309,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   function exportarExcel() {
     const datos = filasFiltradas.map((f, i) => ({
       ITEM: i + 1,
+      ZONA_OPERATIVA: f.zonaOperativaDesc ?? '',
       CICLO: f.ciclo ?? '',
       DESCRIPCION_CICLO: f.descripcionCiclo ?? '',
       TIPO_ORIGEN: f.tipoOrigen ?? '',
@@ -315,21 +375,32 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
               {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-xs text-slate-400">
-              Mostrando {filasFiltradas.length} registro(s) • Insumo recibido:{' '}
-              {conteoInsumos.totalOrdenesProp} órdenes ({conteoInsumos.totalSuspensiones}{' '}
-              suspensiones, {conteoInsumos.totalSeguimientos} seguimientos,{' '}
-              {conteoInsumos.totalReconexiones} reconexiones)
+              {cargando
+                ? 'Consultando órdenes de la zona en Supabase...'
+                : `Mostrando ${filasFiltradas.length} registro(s) • Insumo analizado: ${conteoInsumos.totalOrdenesProp} órdenes (${conteoInsumos.totalSuspensiones} suspensiones, ${conteoInsumos.totalSeguimientos} seguimientos, ${conteoInsumos.totalReconexiones} reconexiones)`}
             </p>
+            {errorCarga && <p className="text-xs text-rose-400 mt-1">{errorCarga}</p>}
           </div>
 
-          <button
-            type="button"
-            onClick={exportarExcel}
-            disabled={filasFiltradas.length === 0}
-            className="flex items-center gap-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white font-medium px-3 py-1.5 rounded-lg cursor-pointer"
-          >
-            <FileSpreadsheet size={14} /> Exportar Excel ({filasFiltradas.length})
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={cargarOrdenesZona}
+              disabled={cargando}
+              className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-medium px-3 py-1.5 rounded-lg cursor-pointer"
+            >
+              <RefreshCw size={14} className={cargando ? 'animate-spin' : ''} /> Actualizar
+            </button>
+
+            <button
+              type="button"
+              onClick={exportarExcel}
+              disabled={filasFiltradas.length === 0}
+              className="flex items-center gap-1.5 text-xs bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white font-medium px-3 py-1.5 rounded-lg cursor-pointer"
+            >
+              <FileSpreadsheet size={14} /> Exportar Excel ({filasFiltradas.length})
+            </button>
+          </div>
         </div>
 
         <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
@@ -424,7 +495,13 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {filasFiltradas.length === 0 ? (
+              {cargando ? (
+                <tr>
+                  <td colSpan={11} className="p-6 text-center text-slate-400">
+                    Cargando registros desde Supabase...
+                  </td>
+                </tr>
+              ) : filasFiltradas.length === 0 ? (
                 <tr>
                   <td colSpan={11} className="p-6 text-center text-slate-400">
                     No hay registros que coincidan con el filtro seleccionado.
