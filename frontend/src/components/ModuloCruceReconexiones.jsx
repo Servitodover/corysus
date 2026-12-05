@@ -16,6 +16,14 @@ function formatearFecha(valor) {
   return d.toLocaleDateString('es-CO');
 }
 
+function normalizarTexto(val) {
+  return String(val || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
 function obtenerTecnico(o) {
   return (o.nombre_tecnico || o.usuario_legaliza || o.desunidad || 'SIN TÉCNICO').trim();
 }
@@ -35,9 +43,16 @@ function obtenerEtiquetaCiclo(o) {
 }
 
 function clasificarActividad(o) {
-  const txt = `${o.actividad_clasificada || ''} ${o.actividad_folio || ''} ${o.actividad_desc || ''}`.toUpperCase();
-  if (txt.includes('RECONEX')) return 'RECONEXION';
-  if (txt.includes('SUSPEN')) return 'SUSPENSION';
+  const folio = normalizarTexto(o.actividad_folio);
+  const desc = normalizarTexto(o.actividad_desc);
+  const clasif = normalizarTexto(o.actividad_clasificada);
+
+  if (folio === 'RECONEXION' || folio.includes('RECONEX') || desc.includes('RECONEX') || clasif.includes('RECONEX')) {
+    return 'RECONEXION';
+  }
+  if (folio === 'SUSPENSION' || folio.includes('SUSPEN') || desc.includes('SUSPEN') || clasif.includes('SUSPEN')) {
+    return 'SUSPENSION';
+  }
   return 'OTRA';
 }
 
@@ -47,7 +62,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [filtroTecnicoSusp, setFiltroTecnicoSusp] = useState('TODOS');
   const [estadoReconexion, setEstadoReconexion] = useState('TODOS'); // 'TODOS' | 'CON_RECONEXION' | 'SIN_RECONEXION'
 
-  const paresSuspensionReconexion = useMemo(() => {
+  const { paresSuspensionReconexion, conteoInsumos } = useMemo(() => {
     const suspensiones = [];
     const reconexiones = [];
 
@@ -111,11 +126,20 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       };
     });
 
-    return pares.sort((a, b) => {
+    pares.sort((a, b) => {
       const ta = a.fechaSuspension ? new Date(a.fechaSuspension).getTime() : 0;
       const tb = b.fechaSuspension ? new Date(b.fechaSuspension).getTime() : 0;
       return tb - ta;
     });
+
+    return {
+      paresSuspensionReconexion: pares,
+      conteoInsumos: {
+        totalOrdenesProp: ordenes.length,
+        totalSuspensiones: suspensiones.length,
+        totalReconexiones: reconexiones.length
+      }
+    };
   }, [ordenes]);
 
   const ciclosDisponibles = useMemo(() => {
@@ -223,7 +247,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
               Comparativa Suspensión vs. Reconexión — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-xs text-slate-400">
-              Mostrando {filasFiltradas.length} registro(s) • Ciclo, técnico, fecha y orden de suspensión y reconexión
+              Mostrando {filasFiltradas.length} registro(s) • Insumo recibido: {conteoInsumos.totalOrdenesProp} órdenes ({conteoInsumos.totalSuspensiones} suspensiones, {conteoInsumos.totalReconexiones} reconexiones)
             </p>
           </div>
 
