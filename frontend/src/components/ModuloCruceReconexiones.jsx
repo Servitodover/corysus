@@ -73,6 +73,19 @@ function clasificarActividad(o) {
   return 'OTRA';
 }
 
+function coincidePorProductoOContrato(orig, rec) {
+  const prodOrig = String(orig.producto ?? '').trim();
+  const prodRec = String(rec.producto ?? '').trim();
+
+  if (prodOrig && prodRec) {
+    return prodOrig === prodRec;
+  }
+
+  const contOrig = String(orig.contrato ?? '').trim();
+  const contRec = String(rec.contrato ?? '').trim();
+  return Boolean(contOrig && contRec && contOrig === contRec);
+}
+
 export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [busqueda, setBusqueda] = useState('');
   const [filtroCiclo, setFiltroCiclo] = useState('TODOS');
@@ -105,17 +118,11 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
     const pares = origenes.map((orig) => {
       const tOrig = obtenerTimestamp(orig);
-      const claveContrato = String(orig.contrato ?? '').trim();
-      const claveProducto = String(orig.producto ?? '').trim();
 
       const reconEncontrada =
         reconexiones.find((rec) => {
           if (usadasIds.has(rec.order_id)) return false;
-          const mismoContrato =
-            claveContrato && String(rec.contrato ?? '').trim() === claveContrato;
-          const mismoProducto =
-            claveProducto && String(rec.producto ?? '').trim() === claveProducto;
-          if (!mismoContrato && !mismoProducto) return false;
+          if (!coincidePorProductoOContrato(orig, rec)) return false;
 
           const tRec = obtenerTimestamp(rec);
           return tRec >= tOrig;
@@ -140,6 +147,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         actividadOrigen: orig.actividad_desc || orig.actividad_folio || orig._tipoOrigen,
         ordenOrigen: orig.order_id,
         contrato: orig.contrato,
+        producto: orig.producto,
         direccion: orig.direccion || orig.barrio || '-',
         cuadrillaOrigen: orig.desunidad || '-',
         tecnicoOrigen: obtenerTecnico(orig),
@@ -211,6 +219,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           String(p.ordenOrigen || '').toLowerCase().includes(q) ||
           String(p.ordenReconexion || '').toLowerCase().includes(q) ||
           String(p.contrato || '').toLowerCase().includes(q) ||
+          String(p.producto || '').toLowerCase().includes(q) ||
           String(p.tecnicoOrigen || '').toLowerCase().includes(q) ||
           String(p.tecnicoReconexion || '').toLowerCase().includes(q) ||
           String(p.direccion || '').toLowerCase().includes(q);
@@ -246,6 +255,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       TIPO_ORIGEN: f.tipoOrigen ?? '',
       ACTIVIDAD_ORIGEN: f.actividadOrigen ?? '',
       CONTRATO: f.contrato ?? '',
+      PRODUCTO: f.producto ?? '',
       DIRECCION: f.direccion ?? '',
       ORDEN_ORIGEN: f.ordenOrigen ?? '',
       TECNICO_ORIGEN: f.tecnicoOrigen ?? '',
@@ -301,7 +311,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           <div>
             <h3 className="font-bold text-sm text-white flex items-center gap-2">
               <GitCompare size={16} className="text-blue-400" />
-              Comparativa Suspensión / Seguimiento vs. Reconexión —{' '}
+              Comparativa Suspensión / Seguimiento vs. Reconexión (por Producto) —{' '}
               {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-xs text-slate-400">
@@ -325,13 +335,13 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
           <div>
             <label className="block text-slate-400 mb-1">
-              Buscar ciclo, orden, contrato o técnico
+              Buscar ciclo, producto, orden o técnico
             </label>
             <div className="relative">
               <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
               <input
                 type="text"
-                placeholder="Ej. ciclo, contrato, orden..."
+                placeholder="Ej. ciclo, producto, contrato, orden..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white"
@@ -401,6 +411,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
               <tr>
                 <th className="p-3">Ciclo</th>
+                <th className="p-3">Producto</th>
                 <th className="p-3">Contrato</th>
                 <th className="p-3">Tipo</th>
                 <th className="p-3">Orden Origen</th>
@@ -415,7 +426,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             <tbody className="divide-y divide-slate-800">
               {filasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="p-6 text-center text-slate-400">
+                  <td colSpan={11} className="p-6 text-center text-slate-400">
                     No hay registros que coincidan con el filtro seleccionado.
                   </td>
                 </tr>
@@ -428,9 +439,10 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                     >
                       {f.ciclo}
                     </td>
-                    <td className="p-3 font-mono font-semibold text-slate-200">
-                      {f.contrato}
+                    <td className="p-3 font-mono font-semibold text-emerald-300">
+                      {f.producto || '-'}
                     </td>
+                    <td className="p-3 font-mono text-slate-200">{f.contrato || '-'}</td>
                     <td className="p-3 whitespace-nowrap">
                       <span
                         className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
