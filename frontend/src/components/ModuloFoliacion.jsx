@@ -30,13 +30,36 @@ function formatearFechaCorta(isoDate) {
   return `${dia}/${mes}/${anio.slice(-2)}`;
 }
 
-// Clasifica la orden en una de las 3 categorías solicitadas
+function normalizarTexto(valor) {
+  return String(valor || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+// Clasifica sin usar actividad_clasificada (que agrupa varias actividades en un mismo texto)
 function clasificarActividad(o) {
-  const txt = `${o.actividad_clasificada || ''} ${o.actividad_folio || ''} ${o.actividad_desc || ''}`.toUpperCase();
-  if (txt.includes('SEGUIMIENTO')) return 'SEGUIMIENTO';
-  if (txt.includes('RECONEX')) return 'RECONEXION';
-  if (txt.includes('SUSPEN')) return 'SUSPENSION';
+  const folio = normalizarTexto(o.actividad_folio);
+  const desc = normalizarTexto(o.actividad_desc);
+
+  if (folio === 'RECONEXION' || desc.includes('RECONEX')) {
+    return 'RECONEXION';
+  }
+  if (desc.includes('SEGUIMIENTO')) {
+    return 'SEGUIMIENTO';
+  }
+  if (folio === 'SUSPENSION' || desc.includes('SUSPEN')) {
+    return 'SUSPENSION';
+  }
   return 'OTRO';
+}
+
+function obtenerEtiquetaActividadFila(o, tipoGrupo) {
+  if (tipoGrupo === 'SEGUIMIENTO') return 'SEGUIMIENTO A LA SUSPENSION';
+  if (tipoGrupo === 'RECONEXION') return 'RECONEXION';
+  if (tipoGrupo === 'SUSPENSION') return 'SUSPENSION';
+  return String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
 }
 
 function normalizarEstado(valor) {
@@ -108,17 +131,14 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     const titulosMap = {
       SUSPENSION: {
         tituloBase: 'ACTAS DE SUSPENSION',
-        etiquetaActividad: 'SUSPENSION',
         archivo: 'FOLIOS_SUSPENSION'
       },
       SEGUIMIENTO: {
         tituloBase: 'ACTAS DE SEGUIMIENTO A LA SUSPENSION',
-        etiquetaActividad: 'SEGUIMIENTO',
         archivo: 'FOLIOS_SEGUIMIENTO'
       },
       RECONEXION: {
         tituloBase: 'ACTAS DE RECONEXION',
-        etiquetaActividad: 'RECONEXION',
         archivo: 'FOLIOS_RECONEXION'
       }
     };
@@ -155,7 +175,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           String(o.order_id || ''),
           String(o.contrato || ''),
           String(o.desunidad || '').trim(),
-          config.etiquetaActividad,
+          obtenerEtiquetaActividadFila(o, tipo),
           String(folioActual),
           fechaCorta
         ];
@@ -188,8 +208,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         columnStyles: {
           0: { cellWidth: 22, halign: 'center', fontStyle: 'bold' },
           1: { cellWidth: 22, halign: 'center' },
-          2: { cellWidth: 78, halign: 'left' },
-          3: { cellWidth: 32, halign: 'center' },
+          2: { cellWidth: 70, halign: 'left' },
+          3: { cellWidth: 40, halign: 'center' },
           4: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
           5: { cellWidth: 22, halign: 'center' }
         },
@@ -233,7 +253,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               Foliación de Actas por Fecha de Legalización — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Grupos organizados por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>, ordenadas por <strong>NRO_ORDEN</strong> y con salto de página por día.
+              Grupos organizados por <strong>fecha_legalizacion</strong> distinguiendo <strong>SUSPENSION</strong>, <strong>RECONEXION</strong> y <strong>SEGUIMIENTO A LA SUSPENSION</strong> sobre órdenes <strong>Cerrada</strong>.
             </p>
           </div>
 
@@ -315,7 +335,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
               Archivo 2 • Seguimientos
             </span>
-            <h4 className="font-bold text-sm text-white">ACTAS DE SEGUIMIENTO</h4>
+            <h4 className="font-bold text-sm text-white">ACTAS DE SEGUIMIENTO A LA SUSPENSIÓN</h4>
             <p className="text-xs text-slate-400">
               Órdenes encontradas: <strong className="text-white">{gruposPorTipo.SEGUIMIENTO.length}</strong>
             </p>
