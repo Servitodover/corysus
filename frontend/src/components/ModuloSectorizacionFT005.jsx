@@ -59,10 +59,6 @@ function obtenerCuadrilla(o) {
 /**
  * Extrae la vía hasta su número principal (y sufijos como BIS/SUR/NTE/ESTE/OESTE),
  * deteniéndose antes del cruce/placa (#, -, NO., NRO., CRUCE o fin de cadena).
- * Ejemplos:
- * - "CL 15 # 24-10" -> "CL 15"
- * - "calle 18 sur # 4" -> "CL 18 SUR"
- * - "KR 32 # 12" -> "KR 32"
  */
 function extraerViaHastaNumero(texto) {
   const t = normalizarTexto(texto);
@@ -279,41 +275,100 @@ export default function ModuloSectorizacionFT005({
     [filasSectorizacion]
   );
 
-  const totalPaginas = Math.max(1, Math.ceil(filasSectorizacion.length / 15));
-
   function exportarExcel() {
-    const datos = filasSectorizacion.map((f) => ({
-      NO_C: f.item,
-      FECHA: formatearFechaCorta(fechaSeleccionada),
-      ZONA: zonaActiva?.zona_nombre || zonaActiva?.nombre || '',
-      CONTRATO: contrato,
-      RESPONSABLE: nombreResponsable,
-      CUADRILLA: f.cuadrilla,
-      CANT: f.cantidad,
-      SECTOR: f.sector
-    }));
+    const zonaNombre = zonaActiva?.zona_nombre || zonaActiva?.nombre || '';
+    const fechaFmt = formatearFechaCorta(fechaSeleccionada);
 
-    const ws = XLSX.utils.json_to_sheet(datos);
+    const encabezadoBloque = [
+      [infoEmpresa.nombre, '', 'SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO', '', '', '', 'CODIGO: FT-OP-005', 'VERSION: V1'],
+      ['FECHA:', fechaFmt, 'ZONA:', zonaNombre, 'CONTRATO:', contrato, 'RESPONSABLE:', nombreResponsable],
+      ['No. C', 'CUADRILLA / TÉCNICO', 'CANT', 'SECTOR', '', '', '', '']
+    ];
+
+    const cuerpoFilas = filasSectorizacion.map((f) => [
+      f.item,
+      f.cuadrilla,
+      f.cantidad,
+      f.sector,
+      '',
+      '',
+      '',
+      ''
+    ]);
+
+    const filaTotal = [
+      '',
+      `TOTAL ASIGNADO (${filasSectorizacion.length} CUADRILLAS)`,
+      totalOrdenesDia,
+      'Barrios sin duplicar y vías agrupadas hasta el número',
+      '',
+      '',
+      '',
+      ''
+    ];
+
+    const ws = XLSX.utils.aoa_to_sheet([...encabezadoBloque, ...cuerpoFilas, filaTotal]);
+    ws['!merges'] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 1 } },
+      { s: { r: 0, c: 2 }, e: { r: 0, c: 5 } },
+      { s: { r: 2, c: 3 }, e: { r: 2, c: 7 } },
+      ...filasSectorizacion.map((_, idx) => ({
+        s: { r: 3 + idx, c: 3 },
+        e: { r: 3 + idx, c: 7 }
+      })),
+      { s: { r: 3 + filasSectorizacion.length, c: 3 }, e: { r: 3 + filasSectorizacion.length, c: 7 } }
+    ];
+
+    ws['!cols'] = [
+      { wch: 8 },
+      { wch: 34 },
+      { wch: 9 },
+      { wch: 22 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 18 },
+      { wch: 22 }
+    ];
+
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'FT-OP-005_Sectorizacion');
 
-    const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
+    const zonaSlug = String(zonaNombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
     XLSX.writeFile(wb, `FT_OP_005_${zonaSlug}_${fechaSeleccionada || 'HOY'}.xlsx`);
   }
 
   return (
     <div className="space-y-6">
       <style>{`
+        @page {
+          size: letter landscape;
+          margin: 8mm;
+        }
         @media print {
           .no-print { display: none !important; }
-          body { background: #ffffff !important; color: #000000 !important; }
+          body {
+            background: #ffffff !important;
+            color: #000000 !important;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
+          }
           .hoja-ft005 {
             box-shadow: none !important;
-            border: 1.5px solid #000000 !important;
+            border: none !important;
             width: 100% !important;
             max-width: 100% !important;
             margin: 0 !important;
-            padding: 8px !important;
+            padding: 0 !important;
+          }
+          .tabla-ft005 thead {
+            display: table-header-group;
+          }
+          .tabla-ft005 tfoot {
+            display: table-footer-group;
+          }
+          .tabla-ft005 tr {
+            break-inside: avoid;
+            page-break-inside: avoid;
           }
         }
       `}</style>
@@ -373,7 +428,7 @@ export default function ModuloSectorizacionFT005({
             disabled={filasSectorizacion.length === 0}
             className="flex items-center gap-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-medium px-3 py-1.5 rounded-lg cursor-pointer"
           >
-            <Printer size={14} /> Imprimir / PDF
+            <Printer size={14} /> Imprimir / PDF (Carta Horizontal)
           </button>
         </div>
       </div>
@@ -384,129 +439,140 @@ export default function ModuloSectorizacionFT005({
         </div>
       )}
 
-      {/* Formato FT-OP-005 */}
-      <div className="hoja-ft005 bg-white text-black border-2 border-black rounded-sm overflow-hidden shadow-lg">
-        {/* Fila superior: Logo | Título | Código / Versión / Página */}
-        <div className="grid grid-cols-12 border-b-2 border-black text-center">
-          <div className="col-span-3 sm:col-span-2 p-2 border-r-2 border-black flex flex-col items-center justify-center">
-            <img
-              src={infoEmpresa.logo}
-              alt={infoEmpresa.nombre}
-              className="max-h-12 object-contain"
-              onError={(e) => {
-                e.currentTarget.style.display = 'none';
-              }}
-            />
-            <span className="text-[10px] font-bold leading-tight mt-1">
-              {infoEmpresa.nombre}
-            </span>
-          </div>
+      {/* Hoja FT-OP-005 en formato tabla para repetir encabezado en cada página al imprimir */}
+      <div className="hoja-ft005 bg-white text-black rounded-sm overflow-x-auto shadow-lg">
+        <table className="tabla-ft005 w-full border-collapse border-2 border-black text-black">
+          <thead>
+            <tr>
+              <th colSpan={4} className="p-0 font-normal text-left">
+                <div className="grid grid-cols-12 border-b-2 border-black text-center">
+                  <div className="col-span-3 sm:col-span-2 p-2 border-r-2 border-black flex flex-col items-center justify-center">
+                    <img
+                      src={infoEmpresa.logo}
+                      alt={infoEmpresa.nombre}
+                      className="max-h-11 object-contain"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                    <span className="text-[10px] font-bold leading-tight mt-1">
+                      {infoEmpresa.nombre}
+                    </span>
+                  </div>
 
-          <div className="col-span-6 sm:col-span-7 p-2 border-r-2 border-black flex items-center justify-center">
-            <h2 className="font-extrabold text-xs sm:text-base uppercase tracking-wide leading-snug">
-              SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO
-            </h2>
-          </div>
+                  <div className="col-span-6 sm:col-span-7 p-2 border-r-2 border-black flex items-center justify-center">
+                    <h2 className="font-extrabold text-xs sm:text-base uppercase tracking-wide leading-snug">
+                      SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO
+                    </h2>
+                  </div>
 
-          <div className="col-span-3 text-[10px] font-bold flex flex-col justify-between">
-            <div className="p-1 border-b border-black">CODIGO: FT-OP-005</div>
-            <div className="p-1 border-b border-black">VERSION: V1</div>
-            <div className="p-1">PAG. 1 DE {totalPaginas}</div>
-          </div>
-        </div>
-
-        {/* Fila de metadatos: FECHA | ZONA | CONTRATO | RESPONSABLE */}
-        <div className="grid grid-cols-12 border-b-2 border-black text-[11px] font-bold">
-          <div className="col-span-3 sm:col-span-2 grid grid-cols-2 border-r border-black">
-            <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-              FECHA
-            </div>
-            <div className="p-1.5 font-mono flex items-center justify-center">
-              {formatearFechaCorta(fechaSeleccionada)}
-            </div>
-          </div>
-
-          <div className="col-span-5 sm:col-span-4 grid grid-cols-3 border-r border-black">
-            <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-              ZONA
-            </div>
-            <div className="col-span-2 p-1.5 flex items-center truncate">
-              {zonaActiva?.zona_nombre || zonaActiva?.nombre || '-'}
-            </div>
-          </div>
-
-          <div className="col-span-4 sm:col-span-3 grid grid-cols-2 border-r border-black">
-            <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-              CONTRATO
-            </div>
-            <div className="p-1.5 flex items-center truncate">{contrato}</div>
-          </div>
-
-          <div className="col-span-12 sm:col-span-3 grid grid-cols-3">
-            <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-              RESPONSABLE
-            </div>
-            <div className="col-span-2 p-1.5 flex items-center truncate">
-              {nombreResponsable}
-            </div>
-          </div>
-        </div>
-
-        {/* Cabecera de columnas */}
-        <div className="grid grid-cols-12 border-b-2 border-black bg-slate-200 text-[11px] font-extrabold uppercase text-center">
-          <div className="col-span-1 p-1.5 border-r border-black">No. C</div>
-          <div className="col-span-4 sm:col-span-3 p-1.5 border-r border-black">
-            CUADRILLA
-          </div>
-          <div className="col-span-2 sm:col-span-1 p-1.5 border-r border-black">CANT</div>
-          <div className="col-span-5 sm:col-span-7 p-1.5 flex items-center justify-center gap-1">
-            <MapPin size={12} /> SECTOR
-          </div>
-        </div>
-
-        {/* Filas por cuadrilla */}
-        {cargando ? (
-          <div className="p-6 text-center text-xs text-slate-600">
-            Cargando asignación del día...
-          </div>
-        ) : filasSectorizacion.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-600">
-            No hay órdenes asignadas para la fecha {formatearFechaCorta(fechaSeleccionada)} en{' '}
-            {zonaActiva?.zona_nombre || 'la zona seleccionada'}.
-          </div>
-        ) : (
-          <div className="divide-y divide-black text-xs">
-            {filasSectorizacion.map((fila) => (
-              <div key={fila.item} className="grid grid-cols-12 min-h-[42px] items-stretch">
-                <div className="col-span-1 p-2 border-r border-black font-mono font-bold flex items-center justify-center">
-                  {fila.item}
+                  <div className="col-span-3 text-[10px] font-bold flex flex-col justify-between">
+                    <div className="p-1 border-b border-black">CODIGO: FT-OP-005</div>
+                    <div className="p-1 border-b border-black">VERSION: V1</div>
+                    <div className="p-1">CARTA HORIZONTAL</div>
+                  </div>
                 </div>
-                <div className="col-span-4 sm:col-span-3 p-2 border-r border-black font-semibold flex items-center">
-                  {fila.cuadrilla}
-                </div>
-                <div className="col-span-2 sm:col-span-1 p-2 border-r border-black font-mono font-bold flex items-center justify-center">
-                  {fila.cantidad}
-                </div>
-                <div className="col-span-5 sm:col-span-7 p-2 flex items-center leading-snug">
-                  {fila.sector}
-                </div>
-              </div>
-            ))}
 
-            {/* Fila total */}
-            <div className="grid grid-cols-12 bg-slate-100 font-extrabold text-xs border-t-2 border-black">
-              <div className="col-span-5 sm:col-span-4 p-2 border-r border-black text-right pr-3">
-                TOTAL ASIGNADO ({filasSectorizacion.length} CUADRILLAS)
-              </div>
-              <div className="col-span-2 sm:col-span-1 p-2 border-r border-black font-mono text-center">
-                {totalOrdenesDia}
-              </div>
-              <div className="col-span-5 sm:col-span-7 p-2 text-slate-700">
-                Barrios sin duplicar y vías agrupadas hasta el número
-              </div>
-            </div>
-          </div>
-        )}
+                <div className="grid grid-cols-12 border-b-2 border-black text-[11px] font-bold">
+                  <div className="col-span-3 sm:col-span-2 grid grid-cols-2 border-r border-black">
+                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
+                      FECHA
+                    </div>
+                    <div className="p-1.5 font-mono flex items-center justify-center">
+                      {formatearFechaCorta(fechaSeleccionada)}
+                    </div>
+                  </div>
+
+                  <div className="col-span-5 sm:col-span-4 grid grid-cols-3 border-r border-black">
+                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
+                      ZONA
+                    </div>
+                    <div className="col-span-2 p-1.5 flex items-center truncate">
+                      {zonaActiva?.zona_nombre || zonaActiva?.nombre || '-'}
+                    </div>
+                  </div>
+
+                  <div className="col-span-4 sm:col-span-3 grid grid-cols-2 border-r border-black">
+                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
+                      CONTRATO
+                    </div>
+                    <div className="p-1.5 flex items-center truncate">{contrato}</div>
+                  </div>
+
+                  <div className="col-span-12 sm:col-span-3 grid grid-cols-3">
+                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
+                      RESPONSABLE
+                    </div>
+                    <div className="col-span-2 p-1.5 flex items-center truncate">
+                      {nombreResponsable}
+                    </div>
+                  </div>
+                </div>
+              </th>
+            </tr>
+
+            <tr className="bg-slate-200 text-[11px] font-extrabold uppercase text-center">
+              <th className="w-14 p-1.5 border border-black">No. C</th>
+              <th className="w-64 p-1.5 border border-black text-left">CUADRILLA / TÉCNICO</th>
+              <th className="w-20 p-1.5 border border-black">CANT</th>
+              <th className="p-1.5 border border-black text-left">
+                <span className="inline-flex items-center gap-1">
+                  <MapPin size={12} /> SECTOR
+                </span>
+              </th>
+            </tr>
+          </thead>
+
+          <tbody className="text-xs">
+            {cargando ? (
+              <tr>
+                <td colSpan={4} className="p-6 text-center text-slate-600 border border-black">
+                  Cargando asignación del día...
+                </td>
+              </tr>
+            ) : filasSectorizacion.length === 0 ? (
+              <tr>
+                <td colSpan={4} className="p-6 text-center text-slate-600 border border-black">
+                  No hay órdenes asignadas para la fecha {formatearFechaCorta(fechaSeleccionada)} en{' '}
+                  {zonaActiva?.zona_nombre || 'la zona seleccionada'}.
+                </td>
+              </tr>
+            ) : (
+              filasSectorizacion.map((fila) => (
+                <tr key={fila.item} className="align-middle">
+                  <td className="p-2 border border-black font-mono font-bold text-center">
+                    {fila.item}
+                  </td>
+                  <td className="p-2 border border-black font-semibold">
+                    {fila.cuadrilla}
+                  </td>
+                  <td className="p-2 border border-black font-mono font-bold text-center">
+                    {fila.cantidad}
+                  </td>
+                  <td className="p-2 border border-black leading-snug">
+                    {fila.sector}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+
+          {filasSectorizacion.length > 0 && (
+            <tfoot>
+              <tr className="bg-slate-100 font-extrabold text-xs">
+                <td colSpan={2} className="p-2 border border-black text-right pr-3">
+                  TOTAL ASIGNADO ({filasSectorizacion.length} CUADRILLAS)
+                </td>
+                <td className="p-2 border border-black font-mono text-center">
+                  {totalOrdenesDia}
+                </td>
+                <td className="p-2 border border-black text-slate-700">
+                  Barrios sin duplicar y vías agrupadas hasta el número
+                </td>
+              </tr>
+            </tfoot>
+          )}
+        </table>
       </div>
     </div>
   );
