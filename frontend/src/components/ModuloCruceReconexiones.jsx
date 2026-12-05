@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { GitCompare, Search, FileSpreadsheet, CheckCircle2, Clock } from 'lucide-react';
 
 function obtenerTimestamp(o) {
-  const raw = o.fecha_legalizacion || o.fecha_ejecucion || o.fecha_asignacion;
+  const raw = o.fecha_legalizacion || o.fecha_cambio_estado || o.final_ejecucion || o.fecha_asignacion;
   if (!raw) return 0;
   const t = new Date(raw).getTime();
   return Number.isNaN(t) ? 0 : t;
@@ -17,11 +17,25 @@ function formatearFecha(valor) {
 }
 
 function obtenerTecnico(o) {
-  return (o.nombre_unidad || o.user_id || o.desunidad || 'SIN TÉCNICO').trim();
+  return (o.nombre_tecnico || o.usuario_legaliza || o.desunidad || 'SIN TÉCNICO').trim();
+}
+
+function obtenerCiclo(o) {
+  if (o?.ciclo !== null && o?.ciclo !== undefined && String(o.ciclo).trim() !== '') {
+    return String(o.ciclo).trim();
+  }
+  return 'SIN CICLO';
+}
+
+function obtenerEtiquetaCiclo(o) {
+  const cod = obtenerCiclo(o);
+  const desc = String(o?.descripcion_ciclo || '').trim();
+  if (cod === 'SIN CICLO') return desc || 'SIN CICLO';
+  return desc ? `${cod} - ${desc}` : cod;
 }
 
 function clasificarActividad(o) {
-  const txt = `${o.actividad_folio || ''} ${o.acti_des || ''}`.toUpperCase();
+  const txt = `${o.actividad_clasificada || ''} ${o.actividad_folio || ''} ${o.actividad_desc || ''}`.toUpperCase();
   if (txt.includes('RECONEX')) return 'RECONEXION';
   if (txt.includes('SUSPEN')) return 'SUSPENSION';
   return 'OTRA';
@@ -29,10 +43,10 @@ function clasificarActividad(o) {
 
 export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [busqueda, setBusqueda] = useState('');
+  const [filtroCiclo, setFiltroCiclo] = useState('TODOS');
   const [filtroTecnicoSusp, setFiltroTecnicoSusp] = useState('TODOS');
   const [estadoReconexion, setEstadoReconexion] = useState('TODOS'); // 'TODOS' | 'CON_RECONEXION' | 'SIN_RECONEXION'
 
-  // Cruza cada suspensión con la primera reconexión posterior del mismo contrato/producto
   const paresSuspensionReconexion = useMemo(() => {
     const suspensiones = [];
     const reconexiones = [];
@@ -43,7 +57,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       else if (tipo === 'RECONEXION') reconexiones.push(o);
     }
 
-    // Ordenar reconexiones cronológicamente para buscar la siguiente posterior a la suspensión
     reconexiones.sort((a, b) => obtenerTimestamp(a) - obtenerTimestamp(b));
 
     const usadasIds = new Set();
@@ -76,7 +89,9 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
       return {
         id: `${susp.order_id}_${reconEncontrada?.order_id || 'SIN'}`,
-        // Datos de la suspensión
+        ciclo: obtenerCiclo(susp),
+        cicloEtiqueta: obtenerEtiquetaCiclo(susp),
+        descripcionCiclo: susp.descripcion_ciclo || '',
         ordenSuspension: susp.order_id,
         contrato: susp.contrato,
         direccion: susp.direccion || susp.barrio || '-',
@@ -84,7 +99,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         tecnicoSuspension: obtenerTecnico(susp),
         estadoSuspension: susp.estado_orden || '-',
         fechaSuspension: susp.fecha_legalizacion || susp.fecha_asignacion || null,
-        // Datos de la reconexión (si existe)
         tieneReconexion: Boolean(reconEncontrada),
         ordenReconexion: reconEncontrada?.order_id || null,
         cuadrillaReconexion: reconEncontrada?.desunidad || '-',
@@ -97,13 +111,25 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       };
     });
 
-    // Ordenar por fecha de suspensión descendente
     return pares.sort((a, b) => {
       const ta = a.fechaSuspension ? new Date(a.fechaSuspension).getTime() : 0;
       const tb = b.fechaSuspension ? new Date(b.fechaSuspension).getTime() : 0;
       return tb - ta;
     });
   }, [ordenes]);
+
+  const ciclosDisponibles = useMemo(() => {
+    const mapa = new Map();
+    for (const p of paresSuspensionReconexion) {
+      if (!mapa.has(p.ciclo)) {
+        mapa.set(p.ciclo, p.cicloEtiqueta);
+      }
+    }
+    const ordenados = Array.from(mapa.entries()).sort((a, b) =>
+      a[0].localeCompare(b[0], 'es', { numeric: true })
+    );
+    return [['TODOS', 'TODOS'], ...ordenados];
+  }, [paresSuspensionReconexion]);
 
   const tecnicosDisponibles = useMemo(() => {
     const set = new Set(paresSuspensionReconexion.map((p) => p.tecnicoSuspension).filter(Boolean));
@@ -113,12 +139,15 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const filasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return paresSuspensionReconexion.filter((p) => {
+      if (filtroCiclo !== 'TODOS' && p.ciclo !== filtroCiclo) return false;
       if (estadoReconexion === 'CON_RECONEXION' && !p.tieneReconexion) return false;
       if (estadoReconexion === 'SIN_RECONEXION' && p.tieneReconexion) return false;
       if (filtroTecnicoSusp !== 'TODOS' && p.tecnicoSuspension !== filtroTecnicoSusp) return false;
 
       if (q) {
         const match =
+          String(p.ciclo || '').toLowerCase().includes(q) ||
+          String(p.descripcionCiclo || '').toLowerCase().includes(q) ||
           String(p.ordenSuspension || '').toLowerCase().includes(q) ||
           String(p.ordenReconexion || '').toLowerCase().includes(q) ||
           String(p.contrato || '').toLowerCase().includes(q) ||
@@ -130,18 +159,20 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
       return true;
     });
-  }, [paresSuspensionReconexion, busqueda, filtroTecnicoSusp, estadoReconexion]);
+  }, [paresSuspensionReconexion, busqueda, filtroCiclo, filtroTecnicoSusp, estadoReconexion]);
 
   const metricas = useMemo(() => {
-    const totalSusp = paresSuspensionReconexion.length;
-    const conRecon = paresSuspensionReconexion.filter((p) => p.tieneReconexion).length;
+    const totalSusp = filasFiltradas.length;
+    const conRecon = filasFiltradas.filter((p) => p.tieneReconexion).length;
     const sinRecon = totalSusp - conRecon;
     return { totalSusp, conRecon, sinRecon };
-  }, [paresSuspensionReconexion]);
+  }, [filasFiltradas]);
 
   function exportarExcel() {
     const datos = filasFiltradas.map((f, i) => ({
       ITEM: i + 1,
+      CICLO: f.ciclo ?? '',
+      DESCRIPCION_CICLO: f.descripcionCiclo ?? '',
       CONTRATO: f.contrato ?? '',
       DIRECCION: f.direccion ?? '',
       ORDEN_SUSPENSION: f.ordenSuspension ?? '',
@@ -169,7 +200,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
   return (
     <div className="space-y-6">
-      {/* Resumen superior */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400">Suspensiones Analizadas</p>
@@ -185,7 +215,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
-      {/* Filtros y tabla comparativa */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -194,7 +223,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
               Comparativa Suspensión vs. Reconexión — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-xs text-slate-400">
-              Mostrando {filasFiltradas.length} registro(s) • Técnico, fecha y orden de suspensión y reconexión
+              Mostrando {filasFiltradas.length} registro(s) • Ciclo, técnico, fecha y orden de suspensión y reconexión
             </p>
           </div>
 
@@ -208,19 +237,34 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           </button>
         </div>
 
-        <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+        <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div>
-            <label className="block text-slate-400 mb-1">Buscar orden, contrato o técnico</label>
+            <label className="block text-slate-400 mb-1">Buscar ciclo, orden, contrato o técnico</label>
             <div className="relative">
               <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
               <input
                 type="text"
-                placeholder="Ej. contrato, orden, nombre..."
+                placeholder="Ej. ciclo, contrato, orden, nombre..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">Ciclo</label>
+            <select
+              value={filtroCiclo}
+              onChange={(e) => setFiltroCiclo(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+            >
+              {ciclosDisponibles.map(([valor, etiqueta]) => (
+                <option key={valor} value={valor}>
+                  {etiqueta}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -256,6 +300,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
               <tr>
+                <th className="p-3">Ciclo</th>
                 <th className="p-3">Contrato</th>
                 <th className="p-3">Suspensión</th>
                 <th className="p-3">Técnico Susp.</th>
@@ -269,13 +314,16 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             <tbody className="divide-y divide-slate-800">
               {filasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-6 text-center text-slate-400">
+                  <td colSpan={9} className="p-6 text-center text-slate-400">
                     No hay registros que coincidan con el filtro seleccionado.
                   </td>
                 </tr>
               ) : (
                 filasFiltradas.map((f) => (
                   <tr key={f.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 font-mono font-semibold text-indigo-300 whitespace-nowrap" title={f.descripcionCiclo || f.ciclo}>
+                      {f.ciclo}
+                    </td>
                     <td className="p-3 font-mono font-semibold text-slate-200">{f.contrato}</td>
                     <td className="p-3 font-mono text-blue-400 font-semibold">{f.ordenSuspension}</td>
                     <td className="p-3">{f.tecnicoSuspension}</td>
