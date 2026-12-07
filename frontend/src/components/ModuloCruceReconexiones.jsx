@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { GitCompare, Search, FileSpreadsheet, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
@@ -26,7 +26,8 @@ function normalizarTexto(val) {
     .trim()
     .toUpperCase()
     .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ');
 }
 
 function obtenerTecnico(o) {
@@ -56,10 +57,15 @@ function obtenerEtiquetaCiclo(o) {
 function clasificarFolio(o) {
   const folio = normalizarTexto(o.actividad_folio);
   const desc = normalizarTexto(o.actividad_desc);
+  const combinado = `${folio} ${desc}`;
 
-  if (folio === 'RECONEXION') return 'RECONEXION';
-  if (folio === 'SUSPENSION') {
-    if (`${desc} ${folio}`.includes('SEGUIMIENTO')) return 'SEGUIMIENTO';
+  if (folio.includes('RECONEX') || desc.includes('RECONEX')) {
+    return 'RECONEXION';
+  }
+  if (combinado.includes('SEGUIM')) {
+    return 'SEGUIMIENTO';
+  }
+  if (folio.includes('SUSPENS') || desc.includes('SUSPENS')) {
     return 'SUSPENSION';
   }
   return 'OTRA';
@@ -72,16 +78,12 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
   const [busqueda, setBusqueda] = useState('');
   const [filtroCiclo, setFiltroCiclo] = useState('TODOS');
-  const [filtroTipoOrigen, setFiltroTipoOrigen] = useState('TODOS'); // 'TODOS' | 'SUSPENSION' | 'SEGUIMIENTO'
+  const [filtroTipoOrigen, setFiltroTipoOrigen] = useState('TODOS');
   const [filtroTecnicoOrigen, setFiltroTecnicoOrigen] = useState('TODOS');
-  const [estadoReconexion, setEstadoReconexion] = useState('TODOS'); // 'TODOS' | 'CON_RECONEXION' | 'SIN_RECONEXION'
+  const [estadoReconexion, setEstadoReconexion] = useState('TODOS');
 
   async function cargarOrdenesZona() {
     const zonaId = zonaActiva?.zona_id || zonaActiva?.id;
-    if (!zonaId) {
-      setRegistrosZona(ordenes);
-      return;
-    }
 
     setCargando(true);
     setErrorCarga('');
@@ -93,16 +95,19 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       let seguir = true;
 
       while (seguir) {
-        const { data, error } = await supabase
+        let query = supabase
           .from('ordenes_operativas')
           .select(
             'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
           )
-          .eq('zona_id', zonaId)
-          .in('actividad_folio', ['SUSPENSION', 'RECONEXION', 'suspension', 'reconexion'])
           .order('order_id', { ascending: true })
           .range(desde, desde + tamPagina - 1);
 
+        if (zonaId) {
+          query = query.eq('zona_id', zonaId);
+        }
+
+        const { data, error } = await query;
         if (error) throw error;
 
         if (data && data.length > 0) {
@@ -131,10 +136,11 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const fuenteDatos = registrosZona.length > 0 ? registrosZona : ordenes;
 
   const { paresOrigenReconexion, conteoInsumos } = useMemo(() => {
-    const origenes = []; // SUSPENSION + SEGUIMIENTO
+    const origenes = [];
     const reconexiones = [];
     let totalSusp = 0;
     let totalSeg = 0;
+    let totalOtras = 0;
 
     for (const o of fuenteDatos) {
       const tipo = clasificarFolio(o);
@@ -146,13 +152,15 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         origenes.push({ ...o, _tipoOrigen: 'SEGUIMIENTO' });
       } else if (tipo === 'RECONEXION') {
         reconexiones.push(o);
+      } else {
+        totalOtras += 1;
       }
     }
 
-    // Indexar reconexiones por producto ordenadas cronológicamente (equivalente al ROW_NUMBER del SQL)
     const mapaReconexionesPorProducto = new Map();
     for (const rec of reconexiones) {
-      const prod = rec.producto !== null && rec.producto !== undefined ? String(rec.producto).trim() : '';
+      const prod =
+        rec.producto !== null && rec.producto !== undefined ? String(rec.producto).trim() : '';
       if (!prod) continue;
       if (!mapaReconexionesPorProducto.has(prod)) {
         mapaReconexionesPorProducto.set(prod, []);
@@ -236,7 +244,8 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         totalOrdenesProp: fuenteDatos.length,
         totalSuspensiones: totalSusp,
         totalSeguimientos: totalSeg,
-        totalReconexiones: reconexiones.length
+        totalReconexiones: reconexiones.length,
+        totalOtras
       }
     };
   }, [fuenteDatos, zonaActiva?.zona_nombre]);
@@ -377,7 +386,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             <p className="text-xs text-slate-400">
               {cargando
                 ? 'Consultando órdenes de la zona en Supabase...'
-                : `Mostrando ${filasFiltradas.length} registro(s) • Insumo analizado: ${conteoInsumos.totalOrdenesProp} órdenes (${conteoInsumos.totalSuspensiones} suspensiones, ${conteoInsumos.totalSeguimientos} seguimientos, ${conteoInsumos.totalReconexiones} reconexiones)`}
+                : `Mostrando ${filasFiltradas.length} registro(s) • Total consultado: ${conteoInsumos.totalOrdenesProp} órdenes (${conteoInsumos.totalSuspensiones} suspensiones, ${conteoInsumos.totalSeguimientos} seguimientos, ${conteoInsumos.totalReconexiones} reconexiones)`}
             </p>
             {errorCarga && <p className="text-xs text-rose-400 mt-1">{errorCarga}</p>}
           </div>
