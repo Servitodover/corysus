@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import {
   MapPin,
-  Printer,
+  FileDown,
   FileSpreadsheet,
   RefreshCw,
   Calendar,
@@ -26,17 +28,6 @@ function normalizarTexto(val) {
     .trim();
 }
 
-function obtenerClaveFechaDia(valor) {
-  if (!valor) return '';
-  const str = String(valor).trim();
-  if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
-    return str.slice(0, 10);
-  }
-  const d = new Date(str);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('sv-SE', { timeZone: 'America/Bogota' });
-}
-
 function formatearFechaCorta(yyyyMmDd) {
   if (!yyyyMmDd) return '-';
   const partes = String(yyyyMmDd).split('-');
@@ -56,10 +47,6 @@ function obtenerCuadrilla(o) {
   return 'SIN CUADRILLA / SIN TÉCNICO';
 }
 
-/**
- * Extrae la vía hasta su número principal (y sufijos como BIS/SUR/NTE/ESTE/OESTE),
- * deteniéndose antes del cruce/placa (#, -, NO., NRO., CRUCE o fin de cadena).
- */
 function extraerViaHastaNumero(texto) {
   const t = normalizarTexto(texto);
   if (!t) return null;
@@ -82,11 +69,6 @@ function extraerViaHastaNumero(texto) {
   return `${prefijo} ${numero}`;
 }
 
-/**
- * Resume las direcciones/barrios de una cuadrilla:
- * - Calles y carreras van hasta el número sin repetir.
- * - Barrios o sectores aparecen una sola vez.
- */
 function resumirSectorDesdeOrdenes(listaOrdenes) {
   const sectoresUnicos = new Map();
 
@@ -141,6 +123,23 @@ function resolverLogoEmpresa(empresa) {
   };
 }
 
+async function urlAbase64(url) {
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(reader.result);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
 export default function ModuloSectorizacionFT005({
   ordenes = [],
   zonaActiva,
@@ -154,8 +153,9 @@ export default function ModuloSectorizacionFT005({
   );
 
   const [fechaSeleccionada, setFechaSeleccionada] = useState(hoyLocal);
-  const [registrosZona, setRegistrosZona] = useState([]);
+  const [registrosFecha, setRegistrosFecha] = useState([]);
   const [cargando, setCargando] = useState(false);
+  const [generandoPdf, setGenerandoPdf] = useState(false);
   const [errorCarga, setErrorCarga] = useState('');
 
   const infoEmpresa = useMemo(() => resolverLogoEmpresa(empresaActiva), [empresaActiva]);
@@ -176,15 +176,15 @@ export default function ModuloSectorizacionFT005({
       .toUpperCase();
   }, [usuarioConectado]);
 
-  async function cargarAsignacionesDia() {
+  async function cargarAsignacionesPorFecha() {
     const zonaId = zonaActiva?.zona_id || zonaActiva?.id;
-    if (!zonaId) {
-      setRegistrosZona(ordenes);
-      return;
-    }
+    if (!fechaSeleccionada) return;
 
     setCargando(true);
     setErrorCarga('');
+
+    const inicioDia = `${fechaSeleccionada}T00:00:00.000-05:00`;
+    const finDia = `${fechaSeleccionada}T23:59:59.999-05:00`;
 
     try {
       const acumulado = [];
@@ -193,15 +193,21 @@ export default function ModuloSectorizacionFT005({
       let seguir = true;
 
       while (seguir) {
-        const { data, error } = await supabase
+        let query = supabase
           .from('ordenes_operativas')
           .select(
             'order_id, zona_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion'
           )
-          .eq('zona_id', zonaId)
+          .gte('fecha_asignacion', inicioDia)
+          .lte('fecha_asignacion', finDia)
           .order('order_id', { ascending: true })
           .range(desde, desde + tamPagina - 1);
 
+        if (zonaId) {
+          query = query.eq('zona_id', zonaId);
+        }
+
+        const { data, error } = await query;
         if (error) throw error;
 
         if (data && data.length > 0) {
@@ -213,46 +219,31 @@ export default function ModuloSectorizacionFT005({
         }
       }
 
-      setRegistrosZona(acumulado);
+      setRegistrosFecha(acumulado);
     } catch (err) {
-      console.error('Error cargando asignación diaria para FT-OP-005:', err);
+      console.error('Error cargando asignación por fecha para FT-OP-005:', err);
       setErrorCarga(err.message || 'Error al consultar asignación en Supabase');
-      setRegistrosZona(ordenes);
+
+      const respaldoLocal = (ordenes || []).filter((o) => {
+        const fAsig = String(o.fecha_asignacion || '').slice(0, 10);
+        const coincideFecha = fAsig === fechaSeleccionada;
+        const coincideZona = !zonaId || o.zona_id === zonaId;
+        return coincideFecha && coincideZona;
+      });
+      setRegistrosFecha(respaldoLocal);
     } finally {
       setCargando(false);
     }
   }
 
   useEffect(() => {
-    cargarAsignacionesDia();
-  }, [zonaActiva?.zona_id, zonaActiva?.id]);
-
-  const fuenteDatos = registrosZona.length > 0 ? registrosZona : ordenes;
-
-  const fechasDisponibles = useMemo(() => {
-    const setFechas = new Set();
-    for (const o of fuenteDatos) {
-      const f = obtenerClaveFechaDia(o.fecha_asignacion || o.fecha_legalizacion);
-      if (f) setFechas.add(f);
-    }
-    return Array.from(setFechas).sort((a, b) => b.localeCompare(a));
-  }, [fuenteDatos]);
-
-  useEffect(() => {
-    if (fechasDisponibles.length > 0 && !fechasDisponibles.includes(fechaSeleccionada)) {
-      setFechaSeleccionada(fechasDisponibles[0]);
-    }
-  }, [fechasDisponibles]);
+    cargarAsignacionesPorFecha();
+  }, [zonaActiva?.zona_id, zonaActiva?.id, fechaSeleccionada]);
 
   const filasSectorizacion = useMemo(() => {
-    const asignadasDia = fuenteDatos.filter((o) => {
-      const fAsig = obtenerClaveFechaDia(o.fecha_asignacion);
-      return fAsig === fechaSeleccionada;
-    });
-
     const mapaCuadrillas = new Map();
 
-    for (const o of asignadasDia) {
+    for (const o of registrosFecha) {
       const cuadrilla = obtenerCuadrilla(o);
       if (!mapaCuadrillas.has(cuadrilla)) {
         mapaCuadrillas.set(cuadrilla, []);
@@ -268,7 +259,7 @@ export default function ModuloSectorizacionFT005({
 
     resultado.sort((a, b) => a.cuadrilla.localeCompare(b.cuadrilla, 'es'));
     return resultado.map((r, i) => ({ ...r, item: i + 1 }));
-  }, [fuenteDatos, fechaSeleccionada]);
+  }, [registrosFecha]);
 
   const totalOrdenesDia = useMemo(
     () => filasSectorizacion.reduce((acc, f) => acc + f.cantidad, 0),
@@ -280,8 +271,26 @@ export default function ModuloSectorizacionFT005({
     const fechaFmt = formatearFechaCorta(fechaSeleccionada);
 
     const encabezadoBloque = [
-      [infoEmpresa.nombre, '', 'SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO', '', '', '', 'CODIGO: FT-OP-005', 'VERSION: V1'],
-      ['FECHA:', fechaFmt, 'ZONA:', zonaNombre, 'CONTRATO:', contrato, 'RESPONSABLE:', nombreResponsable],
+      [
+        infoEmpresa.nombre,
+        '',
+        'SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO',
+        '',
+        '',
+        '',
+        'CODIGO: FT-OP-005',
+        'VERSION: V1'
+      ],
+      [
+        'FECHA ASIG.:',
+        fechaFmt,
+        'ZONA:',
+        zonaNombre,
+        'CONTRATO:',
+        contrato,
+        'RESPONSABLE:',
+        nombreResponsable
+      ],
       ['No. C', 'CUADRILLA / TÉCNICO', 'CANT', 'SECTOR', '', '', '', '']
     ];
 
@@ -316,7 +325,10 @@ export default function ModuloSectorizacionFT005({
         s: { r: 3 + idx, c: 3 },
         e: { r: 3 + idx, c: 7 }
       })),
-      { s: { r: 3 + filasSectorizacion.length, c: 3 }, e: { r: 3 + filasSectorizacion.length, c: 7 } }
+      {
+        s: { r: 3 + filasSectorizacion.length, c: 3 },
+        e: { r: 3 + filasSectorizacion.length, c: 7 }
+      }
     ];
 
     ws['!cols'] = [
@@ -337,44 +349,123 @@ export default function ModuloSectorizacionFT005({
     XLSX.writeFile(wb, `FT_OP_005_${zonaSlug}_${fechaSeleccionada || 'HOY'}.xlsx`);
   }
 
-  return (
-    <div className="space-y-6">
-      <style>{`
-        @page {
-          size: letter landscape;
-          margin: 8mm;
-        }
-        @media print {
-          .no-print { display: none !important; }
-          body {
-            background: #ffffff !important;
-            color: #000000 !important;
-            -webkit-print-color-adjust: exact;
-            print-color-adjust: exact;
-          }
-          .hoja-ft005 {
-            box-shadow: none !important;
-            border: none !important;
-            width: 100% !important;
-            max-width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-          }
-          .tabla-ft005 thead {
-            display: table-header-group;
-          }
-          .tabla-ft005 tfoot {
-            display: table-footer-group;
-          }
-          .tabla-ft005 tr {
-            break-inside: avoid;
-            page-break-inside: avoid;
-          }
-        }
-      `}</style>
+  async function descargarPdfCliente() {
+    if (filasSectorizacion.length === 0) return;
 
-      {/* Controles operativos (no se imprimen) */}
-      <div className="no-print bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
+    setGenerandoPdf(true);
+    try {
+      const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'letter' });
+      const zonaNombre = zonaActiva?.zona_nombre || zonaActiva?.nombre || 'ZONA';
+      const fechaFmt = formatearFechaCorta(fechaSeleccionada);
+      const logoBase64 = await urlAbase64(infoEmpresa.logo);
+
+      const startY = 39;
+      const bodyRows = filasSectorizacion.map((f) => [
+        String(f.item),
+        f.cuadrilla,
+        String(f.cantidad),
+        f.sector
+      ]);
+
+      bodyRows.push([
+        '',
+        `TOTAL ASIGNADO (${filasSectorizacion.length} CUADRILLAS)`,
+        String(totalOrdenesDia),
+        'Barrios sin duplicar y vías agrupadas hasta el número'
+      ]);
+
+      autoTable(doc, {
+        startY,
+        head: [['No. C', 'CUADRILLA / TÉCNICO', 'CANT', 'SECTOR']],
+        body: bodyRows,
+        theme: 'grid',
+        margin: { top: startY, left: 10, right: 10, bottom: 10 },
+        styles: {
+          fontSize: 8,
+          cellPadding: 2,
+          valign: 'middle',
+          textColor: [0, 0, 0],
+          lineColor: [0, 0, 0],
+          lineWidth: 0.25
+        },
+        headStyles: {
+          fillColor: [226, 232, 240],
+          textColor: [0, 0, 0],
+          fontStyle: 'bold',
+          halign: 'center'
+        },
+        columnStyles: {
+          0: { cellWidth: 14, halign: 'center', fontStyle: 'bold' },
+          1: { cellWidth: 72, fontStyle: 'bold' },
+          2: { cellWidth: 18, halign: 'center', fontStyle: 'bold' },
+          3: { cellWidth: 155.9 }
+        },
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.row.index === bodyRows.length - 1) {
+            data.cell.styles.fillColor = [241, 245, 249];
+            data.cell.styles.fontStyle = 'bold';
+          }
+        },
+        didDrawPage: () => {
+          doc.setDrawColor(0, 0, 0);
+          doc.setLineWidth(0.35);
+          doc.rect(10, 10, 259.9, 17);
+
+          let xTexto = 13;
+          if (logoBase64) {
+            try {
+              const fmtImg = logoBase64.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
+              doc.addImage(logoBase64, fmtImg, 12, 11.5, 16, 14, undefined, 'FAST');
+              xTexto = 30;
+            } catch {
+              xTexto = 13;
+            }
+          }
+
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(8.5);
+          doc.text(infoEmpresa.nombre, xTexto, 16.5, { maxWidth: 46 });
+          if (infoEmpresa.nit) {
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.5);
+            doc.text(`NIT: ${infoEmpresa.nit}`, xTexto, 22.5);
+          }
+
+          doc.line(78, 10, 78, 27);
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(10.5);
+          doc.text(
+            'SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO',
+            154,
+            19.5,
+            { align: 'center', maxWidth: 145 }
+          );
+
+          doc.line(230, 10, 230, 27);
+          doc.setFontSize(7.5);
+          doc.text('CODIGO: FT-OP-005', 233, 14.5);
+          doc.text('VERSION: V1', 233, 19.5);
+          doc.text('CARTA HORIZONTAL', 233, 24.5);
+
+          doc.rect(10, 27, 259.9, 8);
+          doc.setFontSize(8);
+          doc.text(`FECHA ASIG.: ${fechaFmt}`, 13, 32);
+          doc.text(`ZONA: ${zonaNombre}`, 68, 32, { maxWidth: 72 });
+          doc.text(`CONTRATO: ${contrato}`, 144, 32, { maxWidth: 55 });
+          doc.text(`RESPONSABLE: ${nombreResponsable}`, 202, 32, { maxWidth: 66 });
+        }
+      });
+
+      const zonaSlug = String(zonaNombre).replace(/[^a-zA-Z0-9]+/g, '_');
+      doc.save(`FT_OP_005_${zonaSlug}_${fechaSeleccionada || 'HOY'}.pdf`);
+    } finally {
+      setGenerandoPdf(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <div>
             <label className="block text-slate-400 mb-1 flex items-center gap-1">
@@ -406,7 +497,7 @@ export default function ModuloSectorizacionFT005({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={cargarAsignacionesDia}
+            onClick={cargarAsignacionesPorFecha}
             disabled={cargando}
             className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-3 py-1.5 rounded-lg cursor-pointer"
           >
@@ -424,155 +515,97 @@ export default function ModuloSectorizacionFT005({
 
           <button
             type="button"
-            onClick={() => window.print()}
-            disabled={filasSectorizacion.length === 0}
+            onClick={descargarPdfCliente}
+            disabled={filasSectorizacion.length === 0 || generandoPdf}
             className="flex items-center gap-1.5 text-xs bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white font-medium px-3 py-1.5 rounded-lg cursor-pointer"
           >
-            <Printer size={14} /> Imprimir / PDF (Carta Horizontal)
+            <FileDown size={14} /> {generandoPdf ? 'Generando PDF...' : 'Descargar PDF Cliente'}
           </button>
         </div>
       </div>
 
       {errorCarga && (
-        <div className="no-print bg-rose-950/60 border border-rose-800 text-rose-200 text-xs rounded-xl p-3">
+        <div className="bg-rose-950/60 border border-rose-800 text-rose-200 text-xs rounded-xl p-3">
           {errorCarga}
         </div>
       )}
 
-      {/* Hoja FT-OP-005 en formato tabla para repetir encabezado en cada página al imprimir */}
-      <div className="hoja-ft005 bg-white text-black rounded-sm overflow-x-auto shadow-lg">
-        <table className="tabla-ft005 w-full border-collapse border-2 border-black text-black">
-          <thead>
-            <tr>
-              <th colSpan={4} className="p-0 font-normal text-left">
-                <div className="grid grid-cols-12 border-b-2 border-black text-center">
-                  <div className="col-span-3 sm:col-span-2 p-2 border-r-2 border-black flex flex-col items-center justify-center">
-                    <img
-                      src={infoEmpresa.logo}
-                      alt={infoEmpresa.nombre}
-                      className="max-h-11 object-contain"
-                      onError={(e) => {
-                        e.currentTarget.style.display = 'none';
-                      }}
-                    />
-                    <span className="text-[10px] font-bold leading-tight mt-1">
-                      {infoEmpresa.nombre}
-                    </span>
-                  </div>
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="text-slate-300">
+            <strong className="text-white">Grilla FT-OP-005</strong> — Fecha asignación:{' '}
+            <span className="font-mono text-blue-400">{formatearFechaCorta(fechaSeleccionada)}</span>{' '}
+            • Zona:{' '}
+            <span className="font-semibold text-white">
+              {zonaActiva?.zona_nombre || zonaActiva?.nombre || 'Todas'}
+            </span>
+          </div>
+          <div className="text-slate-400 font-mono">
+            {registrosFecha.length} órdenes • {filasSectorizacion.length} cuadrillas
+          </div>
+        </div>
 
-                  <div className="col-span-6 sm:col-span-7 p-2 border-r-2 border-black flex items-center justify-center">
-                    <h2 className="font-extrabold text-xs sm:text-base uppercase tracking-wide leading-snug">
-                      SECTORIZACIÓN DE ACTIVIDADES DE SUSPENSIÓN, RECONEXIÓN Y SEGUIMIENTO
-                    </h2>
-                  </div>
-
-                  <div className="col-span-3 text-[10px] font-bold flex flex-col justify-between">
-                    <div className="p-1 border-b border-black">CODIGO: FT-OP-005</div>
-                    <div className="p-1 border-b border-black">VERSION: V1</div>
-                    <div className="p-1">CARTA HORIZONTAL</div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-12 border-b-2 border-black text-[11px] font-bold">
-                  <div className="col-span-3 sm:col-span-2 grid grid-cols-2 border-r border-black">
-                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-                      FECHA
-                    </div>
-                    <div className="p-1.5 font-mono flex items-center justify-center">
-                      {formatearFechaCorta(fechaSeleccionada)}
-                    </div>
-                  </div>
-
-                  <div className="col-span-5 sm:col-span-4 grid grid-cols-3 border-r border-black">
-                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-                      ZONA
-                    </div>
-                    <div className="col-span-2 p-1.5 flex items-center truncate">
-                      {zonaActiva?.zona_nombre || zonaActiva?.nombre || '-'}
-                    </div>
-                  </div>
-
-                  <div className="col-span-4 sm:col-span-3 grid grid-cols-2 border-r border-black">
-                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-                      CONTRATO
-                    </div>
-                    <div className="p-1.5 flex items-center truncate">{contrato}</div>
-                  </div>
-
-                  <div className="col-span-12 sm:col-span-3 grid grid-cols-3">
-                    <div className="p-1.5 bg-slate-100 border-r border-black flex items-center">
-                      RESPONSABLE
-                    </div>
-                    <div className="col-span-2 p-1.5 flex items-center truncate">
-                      {nombreResponsable}
-                    </div>
-                  </div>
-                </div>
-              </th>
-            </tr>
-
-            <tr className="bg-slate-200 text-[11px] font-extrabold uppercase text-center">
-              <th className="w-14 p-1.5 border border-black">No. C</th>
-              <th className="w-64 p-1.5 border border-black text-left">CUADRILLA / TÉCNICO</th>
-              <th className="w-20 p-1.5 border border-black">CANT</th>
-              <th className="p-1.5 border border-black text-left">
-                <span className="inline-flex items-center gap-1">
-                  <MapPin size={12} /> SECTOR
-                </span>
-              </th>
-            </tr>
-          </thead>
-
-          <tbody className="text-xs">
-            {cargando ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs border-collapse">
+            <thead className="bg-slate-800/90 text-slate-300 uppercase">
               <tr>
-                <td colSpan={4} className="p-6 text-center text-slate-600 border border-black">
-                  Cargando asignación del día...
-                </td>
+                <th className="w-16 py-2.5 px-3 border-b border-slate-700 text-center">No. C</th>
+                <th className="w-72 py-2.5 px-3 border-b border-slate-700">Cuadrilla / Técnico</th>
+                <th className="w-24 py-2.5 px-3 border-b border-slate-700 text-center">Cant.</th>
+                <th className="py-2.5 px-3 border-b border-slate-700">
+                  <span className="inline-flex items-center gap-1">
+                    <MapPin size={12} /> Sector
+                  </span>
+                </th>
               </tr>
-            ) : filasSectorizacion.length === 0 ? (
-              <tr>
-                <td colSpan={4} className="p-6 text-center text-slate-600 border border-black">
-                  No hay órdenes asignadas para la fecha {formatearFechaCorta(fechaSeleccionada)} en{' '}
-                  {zonaActiva?.zona_nombre || 'la zona seleccionada'}.
-                </td>
-              </tr>
-            ) : (
-              filasSectorizacion.map((fila) => (
-                <tr key={fila.item} className="align-middle">
-                  <td className="p-2 border border-black font-mono font-bold text-center">
-                    {fila.item}
-                  </td>
-                  <td className="p-2 border border-black font-semibold">
-                    {fila.cuadrilla}
-                  </td>
-                  <td className="p-2 border border-black font-mono font-bold text-center">
-                    {fila.cantidad}
-                  </td>
-                  <td className="p-2 border border-black leading-snug">
-                    {fila.sector}
+            </thead>
+            <tbody className="divide-y divide-slate-800 text-slate-200">
+              {cargando ? (
+                <tr>
+                  <td colSpan={4} className="p-6 text-center text-slate-400">
+                    Consultando todas las órdenes asignadas para {formatearFechaCorta(fechaSeleccionada)}...
                   </td>
                 </tr>
-              ))
+              ) : filasSectorizacion.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="p-6 text-center text-slate-400">
+                    No hay órdenes asignadas para la fecha {formatearFechaCorta(fechaSeleccionada)}.
+                  </td>
+                </tr>
+              ) : (
+                filasSectorizacion.map((fila) => (
+                  <tr key={fila.item} className="hover:bg-slate-800/40">
+                    <td className="py-2 px-3 border-r border-slate-800/70 font-mono font-bold text-center text-blue-400">
+                      {fila.item}
+                    </td>
+                    <td className="py-2 px-3 border-r border-slate-800/70 font-semibold">
+                      {fila.cuadrilla}
+                    </td>
+                    <td className="py-2 px-3 border-r border-slate-800/70 font-mono font-bold text-center">
+                      {fila.cantidad}
+                    </td>
+                    <td className="py-2 px-3 leading-snug text-slate-300">{fila.sector}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+            {filasSectorizacion.length > 0 && (
+              <tfoot className="bg-slate-800/60 font-bold text-xs text-white">
+                <tr>
+                  <td colSpan={2} className="py-2.5 px-3 border-t border-slate-700 text-right">
+                    TOTAL ASIGNADO ({filasSectorizacion.length} CUADRILLAS)
+                  </td>
+                  <td className="py-2.5 px-3 border-t border-slate-700 font-mono text-center text-emerald-400">
+                    {totalOrdenesDia}
+                  </td>
+                  <td className="py-2.5 px-3 border-t border-slate-700 text-slate-400 font-normal">
+                    Barrios sin duplicar y vías agrupadas hasta el número
+                  </td>
+                </tr>
+              </tfoot>
             )}
-          </tbody>
-
-          {filasSectorizacion.length > 0 && (
-            <tfoot>
-              <tr className="bg-slate-100 font-extrabold text-xs">
-                <td colSpan={2} className="p-2 border border-black text-right pr-3">
-                  TOTAL ASIGNADO ({filasSectorizacion.length} CUADRILLAS)
-                </td>
-                <td className="p-2 border border-black font-mono text-center">
-                  {totalOrdenesDia}
-                </td>
-                <td className="p-2 border border-black text-slate-700">
-                  Barrios sin duplicar y vías agrupadas hasta el número
-                </td>
-              </tr>
-            </tfoot>
-          )}
-        </table>
+          </table>
+        </div>
       </div>
     </div>
   );
