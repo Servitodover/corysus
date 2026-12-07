@@ -22,6 +22,9 @@ function clasificarGrupoPdf(orden) {
   if (folio === 'RECONEXION' || texto.includes('RECONEX')) {
     return 'RECONEXIONES';
   }
+  if (texto.includes('VISITA')) {
+    return 'VISITAS';
+  }
   return 'SUSPENSIONES_SEGUIMIENTOS';
 }
 
@@ -44,6 +47,35 @@ function esCuadrillaGeneral(orden, zonaActiva, contratoVigente) {
   return candidatosEmpresa.some(
     (emp) => unidad === emp || unidad.includes(emp) || emp.includes(unidad)
   );
+}
+
+function obtenerAhoraBogotaInput() {
+  const ahora = new Date();
+  const partes = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(ahora);
+
+  const map = Object.fromEntries(partes.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}`;
+}
+
+function convertirInputBogotaAIso(valorInput, esFin = false) {
+  if (!valorInput) return null;
+  const normalizado = valorInput.length === 16 ? `${valorInput}:00` : valorInput;
+  const sufijo = esFin ? '.999-05:00' : '.000-05:00';
+  return `${normalizado}${sufijo}`;
+}
+
+function formatearRangoDisplay(inicioInput, finInput) {
+  const fmt = (v) => (v ? v.replace('T', ' ') : '');
+  if (inicioInput && finInput) return `${fmt(inicioInput)} a ${fmt(finInput)}`;
+  return fmt(finInput || inicioInput);
 }
 
 async function urlAbase64(url) {
@@ -72,8 +104,11 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
   }, [hoyBogota]);
 
-  const [fechaDesde, setFechaDesde] = useState(ayerBogota);
-  const [fechaHasta, setFechaHasta] = useState(hoyBogota);
+  const fechaHoraInicioDefault = `${ayerBogota}T00:00`;
+  const fechaHoraFinDefault = obtenerAhoraBogotaInput();
+
+  const [fechaHoraInicio, setFechaHoraInicio] = useState(fechaHoraInicioDefault);
+  const [fechaHoraFin, setFechaHoraFin] = useState(fechaHoraFinDefault);
   const [estadoImpresion, setEstadoImpresion] = useState('NO_IMPRESAS');
 
   const [contratoVigente, setContratoVigente] = useState(null);
@@ -105,9 +140,9 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   }, [zonaActiva]);
 
   useEffect(() => {
-    if (!zonaActiva || !fechaHasta) return;
+    if (!zonaActiva || !fechaHoraFin) return;
     cargarOrdenesParaSectorizar();
-  }, [zonaActiva, fechaDesde, fechaHasta, estadoImpresion]);
+  }, [zonaActiva, fechaHoraInicio, fechaHoraFin, estadoImpresion]);
 
   async function cargarContratoYActas() {
     const [{ data: contratosZona }, { data: actas }] = await Promise.all([
@@ -148,9 +183,9 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   async function cargarOrdenesParaSectorizar() {
     setCargandoOrdenes(true);
-    const inicioBase = fechaDesde || fechaHasta;
-    const inicioVentana = `${inicioBase}T00:00:00-05:00`;
-    const finVentana = `${fechaHasta}T23:59:59.999-05:00`;
+    const baseInicio = fechaHoraInicio || fechaHoraFin;
+    const inicioVentana = convertirInputBogotaAIso(baseInicio, false);
+    const finVentana = convertirInputBogotaAIso(fechaHoraFin, true);
 
     let query = supabase
       .from('ordenes_operativas')
@@ -316,12 +351,14 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       return;
     }
 
+    const fechaActaStr = (fechaHoraFin || hoyBogota).slice(0, 10);
+
     setGenerando(true);
     try {
       const payloadActa = {
         empresa_id: zonaActiva.empresa_id,
         zona_id: zonaActiva.zona_id,
-        fecha_acta: fechaHasta,
+        fecha_acta: fechaActaStr,
         responsable_entrega: responsable || usuario?.nombre || 'ADMINISTRADOR'
       };
       if (contratoVigente?.id) {
@@ -358,7 +395,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       }
 
       await marcarOrdenesComoImpresas(ordenesOperativasImprimibles, nuevaActa.id);
-      await imprimirPdfP005(nuevaActa.consecutivo, fechaHasta, ordenesFiltradas);
+      await imprimirPdfP005(nuevaActa.consecutivo, fechaActaStr, ordenesFiltradas);
       await cargarOrdenesParaSectorizar();
       await cargarContratoYActas();
       await verDetalleRecepcion(nuevaActa);
@@ -388,7 +425,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   function dibujarEncabezadoHoja(doc, {
     consecutivo,
-    fechaStr,
+    textoRango,
     nombreEmpresa,
     nitEmpresa,
     logoBase64,
@@ -435,17 +472,12 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     doc.setLineWidth(0.3);
     doc.line(14, 25, 198, 25);
 
-    const textoRango =
-      fechaDesde && fechaDesde !== fechaHasta
-        ? `${fechaDesde} a ${fechaHasta}`
-        : fechaStr;
-
-    doc.setFontSize(8.5);
+    doc.setFontSize(8);
     doc.setFont('helvetica', 'bold');
-    doc.text(`FECHA ASIG.: ${textoRango}`, 14, 30.5);
-    doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 78, 30.5);
-    doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 140, 30.5);
-    doc.text(`TOTAL: ${totalTipo}`, 178, 30.5);
+    doc.text(`ASIG.: ${textoRango}`, 14, 30.5, { maxWidth: 92 });
+    doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 108, 30.5, { maxWidth: 42 });
+    doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 151, 30.5);
+    doc.text(`TOTAL: ${totalTipo}`, 181, 30.5);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
@@ -473,42 +505,41 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       `${window.location.origin}/logo-servitodo.png`;
     const logoBase64 = await urlAbase64(logoUrl);
 
-    const ordenesSuspSeg = listaOrdenes.filter(
-      (o) => clasificarGrupoPdf(o) === 'SUSPENSIONES_SEGUIMIENTOS'
-    );
     const ordenesRecon = listaOrdenes.filter(
       (o) => clasificarGrupoPdf(o) === 'RECONEXIONES'
     );
+    const ordenesSuspSeg = listaOrdenes.filter(
+      (o) => clasificarGrupoPdf(o) === 'SUSPENSIONES_SEGUIMIENTOS'
+    );
+    const ordenesVisitas = listaOrdenes.filter(
+      (o) => clasificarGrupoPdf(o) === 'VISITAS'
+    );
 
-    const hojas = [
-      {
-        tituloTipo: 'SEGUIMIENTOS Y SUSPENSIONES',
-        ordenes: ordenesSuspSeg
-      },
+    // Cada grupo inicia en una nueva hoja y ocupa tantas hojas como necesite
+    const grupos = [
       {
         tituloTipo: 'RECONEXIONES',
         ordenes: ordenesRecon
+      },
+      {
+        tituloTipo: 'SUSPENSIONES Y SEGUIMIENTOS',
+        ordenes: ordenesSuspSeg
+      },
+      {
+        tituloTipo: 'VISITAS',
+        ordenes: ordenesVisitas
       }
-    ].filter((h) => h.ordenes.length > 0);
+    ].filter((g) => g.ordenes.length > 0);
 
     const startYBase = contratoVigente?.nombre_contrato ? 45 : 40;
+    const textoRango = formatearRangoDisplay(fechaHoraInicio, fechaHoraFin);
 
-    hojas.forEach((hoja, idx) => {
+    grupos.forEach((grupo, idx) => {
       if (idx > 0) {
         doc.addPage('letter', 'portrait');
       }
 
-      dibujarEncabezadoHoja(doc, {
-        consecutivo,
-        fechaStr,
-        nombreEmpresa,
-        nitEmpresa,
-        logoBase64,
-        tituloTipo: hoja.tituloTipo,
-        totalTipo: hoja.ordenes.length
-      });
-
-      const filasTabla = construirFilasPorCuadrilla(hoja.ordenes);
+      const filasTabla = construirFilasPorCuadrilla(grupo.ordenes);
 
       autoTable(doc, {
         startY: startYBase,
@@ -521,6 +552,18 @@ export default function ModuloP005({ zonaActiva, usuario }) {
           0: { cellWidth: 55, fontStyle: 'bold' },
           1: { cellWidth: 15, halign: 'center' },
           2: { cellWidth: 114 }
+        },
+        margin: { top: startYBase },
+        didDrawPage: () => {
+          dibujarEncabezadoHoja(doc, {
+            consecutivo,
+            textoRango,
+            nombreEmpresa,
+            nitEmpresa,
+            logoBase64,
+            tituloTipo: grupo.tituloTipo,
+            totalTipo: grupo.ordenes.length
+          });
         }
       });
     });
@@ -553,8 +596,8 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   }
 
   function resetearFiltrosDia() {
-    setFechaDesde(ayerBogota);
-    setFechaHasta(hoyBogota);
+    setFechaHoraInicio(fechaHoraInicioDefault);
+    setFechaHoraFin(obtenerAhoraBogotaInput());
     setEstadoImpresion('NO_IMPRESAS');
     setFiltroCuadrilla('TODAS');
     setFiltroActividad('TODAS');
@@ -580,28 +623,38 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               <strong className="text-emerald-400">
                 {contratoVigente?.empresa_nombre || zonaActiva?.empresa_nombre}
               </strong>{' '}
-              • PDF en hojas separadas: Seguimientos/Suspensiones y Reconexiones
+              • Grupos en hojas separadas: Reconexiones, Suspensiones y Seguimientos, y Visitas
             </p>
           </div>
 
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Asig. Desde</label>
+              <label className="block text-xs text-slate-400 mb-1">Asig. Inicio (Fecha y Hora)</label>
               <input
-                type="date"
-                value={fechaDesde}
-                onChange={(e) => setFechaDesde(e.target.value)}
+                type="datetime-local"
+                value={fechaHoraInicio}
+                onChange={(e) => setFechaHoraInicio(e.target.value)}
                 className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Asig. Hasta</label>
-              <input
-                type="date"
-                value={fechaHasta}
-                onChange={(e) => setFechaHasta(e.target.value)}
-                className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
-              />
+              <label className="block text-xs text-slate-400 mb-1">Asig. Fin (Hasta la Fecha)</label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="datetime-local"
+                  value={fechaHoraFin}
+                  onChange={(e) => setFechaHoraFin(e.target.value)}
+                  className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFechaHoraFin(obtenerAhoraBogotaInput())}
+                  title="Actualizar fin a la fecha y hora actual"
+                  className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 px-2.5 py-2 rounded-lg cursor-pointer"
+                >
+                  Ahora
+                </button>
+              </div>
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Control Impresión</label>
