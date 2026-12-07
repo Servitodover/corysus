@@ -28,6 +28,13 @@ function normalizarTexto(val) {
     .trim();
 }
 
+function limpiarPrefijoCuadrilla(nombre) {
+  return normalizarTexto(nombre)
+    .replace(/^CE\s*[-–—:]?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatearFechaCorta(yyyyMmDd) {
   if (!yyyyMmDd) return '-';
   const partes = String(yyyyMmDd).split('-');
@@ -37,14 +44,26 @@ function formatearFechaCorta(yyyyMmDd) {
   return yyyyMmDd;
 }
 
-function obtenerCuadrilla(o) {
-  const tec = String(o.nombre_tecnico || '').trim();
-  if (tec) return tec;
-  const usr = String(o.usuario_legaliza || '').trim();
-  if (usr) return usr;
-  const uni = String(o.desunidad || '').trim();
-  if (uni) return uni;
-  return 'SIN CUADRILLA / SIN TÉCNICO';
+function obtenerNombreCuadrillaCanonico(o) {
+  const candidatos = [o.desunidad, o.nombre_tecnico, o.usuario_legaliza]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean);
+
+  if (candidatos.length === 0) {
+    return {
+      clave: 'SIN CUADRILLA / SIN TECNICO',
+      etiqueta: 'SIN CUADRILLA / SIN TÉCNICO'
+    };
+  }
+
+  // Preferir el nombre con prefijo CE- si existe para conservar el estándar de cuadrilla,
+  // o el primer valor disponible limpio sin duplicar por prefijo CE-
+  const conPrefijo = candidatos.find((c) => /^CE\s*[-–—:]?\s*/i.test(c.trim()));
+  const elegido = conPrefijo || candidatos[0];
+  const etiqueta = normalizarTexto(elegido);
+  const clave = limpiarPrefijoCuadrilla(elegido) || etiqueta;
+
+  return { clave, etiqueta };
 }
 
 function extraerViaHastaNumero(texto) {
@@ -244,14 +263,22 @@ export default function ModuloSectorizacionFT005({
     const mapaCuadrillas = new Map();
 
     for (const o of registrosFecha) {
-      const cuadrilla = obtenerCuadrilla(o);
-      if (!mapaCuadrillas.has(cuadrilla)) {
-        mapaCuadrillas.set(cuadrilla, []);
+      const { clave, etiqueta } = obtenerNombreCuadrillaCanonico(o);
+      if (!mapaCuadrillas.has(clave)) {
+        mapaCuadrillas.set(clave, {
+          cuadrilla: etiqueta,
+          ordenes: []
+        });
+      } else {
+        const actual = mapaCuadrillas.get(clave);
+        if (actual.cuadrilla.length < etiqueta.length) {
+          actual.cuadrilla = etiqueta;
+        }
       }
-      mapaCuadrillas.get(cuadrilla).push(o);
+      mapaCuadrillas.get(clave).ordenes.push(o);
     }
 
-    const resultado = Array.from(mapaCuadrillas.entries()).map(([cuadrilla, lista]) => ({
+    const resultado = Array.from(mapaCuadrillas.values()).map(({ cuadrilla, ordenes: lista }) => ({
       cuadrilla,
       cantidad: lista.length,
       sector: resumirSectorDesdeOrdenes(lista)
