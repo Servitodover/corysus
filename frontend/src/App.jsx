@@ -149,16 +149,39 @@ export default function App() {
     cargarDatosZona(zonaActiva.zona_id);
   }, [zonaActiva]);
 
+  async function cargarTodasOrdenesZona(zonaId) {
+    const todas = [];
+    const tamPagina = 1000;
+    let desde = 0;
+    let seguir = true;
+
+    while (seguir) {
+      const { data, error } = await supabase
+        .from('ordenes_operativas')
+        .select('*')
+        .eq('zona_id', zonaId)
+        .order('order_id', { ascending: true })
+        .range(desde, desde + tamPagina - 1);
+
+      if (error) throw error;
+
+      if (data && data.length > 0) {
+        todas.push(...data);
+        desde += tamPagina;
+        if (data.length < tamPagina) seguir = false;
+      } else {
+        seguir = false;
+      }
+    }
+
+    return todas;
+  }
+
   async function cargarDatosZona(zonaId) {
     setCargandoDatos(true);
     try {
       const [resOrdenes, resCount, resAlertas] = await Promise.allSettled([
-        supabase
-          .from('ordenes_operativas')
-          .select('*')
-          .eq('zona_id', zonaId)
-          .order('fecha_asignacion', { ascending: false })
-          .limit(5000),
+        cargarTodasOrdenesZona(zonaId),
         supabase
           .from('ordenes_operativas')
           .select('*', { count: 'exact', head: true })
@@ -167,9 +190,7 @@ export default function App() {
       ]);
 
       const listaOrdenes =
-        resOrdenes.status === 'fulfilled' && !resOrdenes.value.error
-          ? resOrdenes.value.data || []
-          : [];
+        resOrdenes.status === 'fulfilled' ? resOrdenes.value || [] : [];
 
       const conteoExacto =
         resCount.status === 'fulfilled' && !resCount.value.error && resCount.value.count !== null
@@ -246,8 +267,9 @@ export default function App() {
     const filtradas = ordenes.filter((o) => {
       if (q) {
         const coincide =
-          String(o.order_id || '').toLowerCase().includes(q) ||
-          String(o.contrato || '').toLowerCase().includes(q) ||
+          String(o.order_id ?? '').trim().toLowerCase().includes(q) ||
+          String(o.contrato ?? '').trim().toLowerCase().includes(q) ||
+          String(o.producto ?? '').trim().toLowerCase().includes(q) ||
           (o.direccion || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
           (o.actividad_folio || '').toLowerCase().includes(q) ||
