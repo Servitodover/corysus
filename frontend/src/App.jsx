@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { supabase } from './lib/supabaseClient';
 import * as XLSX from 'xlsx';
 import ModuloP005 from './components/ModuloP005';
@@ -40,6 +40,7 @@ const COLUMNAS_ORDENES = [
   { key: 'desunidad', label: 'Cuadrilla', tipo: 'string' },
   { key: 'actividad_folio', label: 'Actividad', tipo: 'string' },
   { key: 'estado_orden', label: 'Estado', tipo: 'string' },
+  { key: 'estado_causal', label: 'Causalidad', tipo: 'string' },
   { key: 'fecha_asignacion', label: 'Asignación', tipo: 'date' },
   { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
 ];
@@ -57,18 +58,17 @@ export default function App() {
   const [totalEnBd, setTotalEnBd] = useState(0);
   const [alertasReconexion, setAlertasReconexion] = useState([]);
 
-  // Filtros múltiples combinables
   const [filtroTexto, setFiltroTexto] = useState('');
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
   const [filtroActividad, setFiltroActividad] = useState('TODAS');
   const [filtroEstado, setFiltroEstado] = useState('TODOS');
+  const [filtroCausal, setFiltroCausal] = useState('TODAS');
   const [asigDesde, setAsigDesde] = useState('');
   const [asigHasta, setAsigHasta] = useState('');
   const [legDesde, setLegDesde] = useState('');
   const [legHasta, setLegHasta] = useState('');
   const [soloPendienteLeg, setSoloPendienteLeg] = useState(false);
 
-  // Ordenamiento por columna
   const [ordenColumna, setOrdenColumna] = useState({
     key: 'fecha_asignacion',
     dir: 'desc'
@@ -238,6 +238,13 @@ export default function App() {
     return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenes]);
 
+  const opcionesCausal = useMemo(() => {
+    const valores = new Set(
+      ordenes.map((o) => (o.estado_causal || '').trim()).filter(Boolean)
+    );
+    return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+  }, [ordenes]);
+
   function toggleOrdenColumna(key) {
     setOrdenColumna((prev) => ({
       key,
@@ -250,6 +257,7 @@ export default function App() {
     setFiltroCuadrilla('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
+    setFiltroCausal('TODAS');
     setAsigDesde('');
     setAsigHasta('');
     setLegDesde('');
@@ -273,7 +281,8 @@ export default function App() {
           (o.direccion || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
           (o.actividad_folio || '').toLowerCase().includes(q) ||
-          (o.estado_orden || '').toLowerCase().includes(q);
+          (o.estado_orden || '').toLowerCase().includes(q) ||
+          (o.estado_causal || '').toLowerCase().includes(q);
         if (!coincide) return false;
       }
 
@@ -286,6 +295,10 @@ export default function App() {
       }
 
       if (filtroEstado !== 'TODOS' && (o.estado_orden || '').trim() !== filtroEstado) {
+        return false;
+      }
+
+      if (filtroCausal !== 'TODAS' && (o.estado_causal || '').trim() !== filtroCausal) {
         return false;
       }
 
@@ -334,6 +347,7 @@ export default function App() {
     filtroCuadrilla,
     filtroActividad,
     filtroEstado,
+    filtroCausal,
     asigDesde,
     asigHasta,
     legDesde,
@@ -352,6 +366,7 @@ export default function App() {
       CUADRILLA: o.desunidad ?? '',
       ACTIVIDAD: o.actividad_folio ?? '',
       ESTADO: o.estado_orden ?? '',
+      CAUSALIDAD: o.estado_causal ?? '',
       VALOR_PAGO: Number(o.valor_pago) || 0,
       VALOR_FINANCIADO: Number(o.valor_financiado) || 0,
       FECHA_ASIGNACION: o.fecha_asignacion
@@ -546,7 +561,6 @@ export default function App() {
 
         {tab === 'ordenes' && (
           <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-            {/* Barra superior de título y acciones */}
             <div className="p-4 border-b border-slate-800 flex flex-wrap justify-between items-center gap-3">
               <div>
                 <h3 className="font-semibold text-sm">
@@ -588,15 +602,14 @@ export default function App() {
               </div>
             </div>
 
-            {/* Panel de múltiples filtros combinables */}
-            <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
               <div>
                 <label className="block text-slate-400 mb-1">Búsqueda rápida</label>
                 <div className="relative">
                   <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Orden, contrato, dirección..."
+                    placeholder="Orden, contrato, dirección, causal..."
                     value={filtroTexto}
                     onChange={(e) => setFiltroTexto(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white focus:outline-none focus:border-blue-500"
@@ -650,6 +663,21 @@ export default function App() {
               </div>
 
               <div>
+                <label className="block text-slate-400 mb-1">Causalidad</label>
+                <select
+                  value={filtroCausal}
+                  onChange={(e) => setFiltroCausal(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesCausal.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
                 <label className="block text-slate-400 mb-1">Asignación desde</label>
                 <input
                   type="date"
@@ -689,7 +717,7 @@ export default function App() {
                 />
               </div>
 
-              <div className="sm:col-span-2 lg:col-span-4 flex items-center pt-1">
+              <div className="flex items-center pt-4">
                 <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -697,12 +725,11 @@ export default function App() {
                     onChange={(e) => setSoloPendienteLeg(e.target.checked)}
                     className="rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-0"
                   />
-                  Mostrar únicamente órdenes pendientes de legalización
+                  Solo pendientes de legalización
                 </label>
               </div>
             </div>
 
-            {/* Tabla ordenable por cualquier columna */}
             <div className="overflow-x-auto max-h-[62vh]">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
@@ -752,6 +779,7 @@ export default function App() {
                         <td className="p-3">{o.desunidad}</td>
                         <td className="p-3">{o.actividad_folio}</td>
                         <td className="p-3">{o.estado_orden}</td>
+                        <td className="p-3 text-amber-300">{o.estado_causal || '-'}</td>
                         <td className="p-3 whitespace-nowrap">
                           {o.fecha_asignacion
                             ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
