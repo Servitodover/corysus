@@ -37,6 +37,7 @@ const COLUMNAS_ORDENES = [
   { key: 'order_id', label: 'Orden', tipo: 'number' },
   { key: 'contrato', label: 'Contrato', tipo: 'number' },
   { key: 'direccion', label: 'Dirección', tipo: 'string' },
+  { key: 'zona_geografica', label: 'Zona Geográfica', tipo: 'string' },
   { key: 'desunidad', label: 'Cuadrilla', tipo: 'string' },
   { key: 'actividad_folio', label: 'Actividad', tipo: 'string' },
   { key: 'estado_orden', label: 'Estado', tipo: 'string' },
@@ -60,6 +61,7 @@ export default function App() {
 
   const [filtroTexto, setFiltroTexto] = useState('');
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
+  const [filtroZonaGeo, setFiltroZonaGeo] = useState('TODAS');
   const [filtroActividad, setFiltroActividad] = useState('TODAS');
   const [filtroEstado, setFiltroEstado] = useState('TODOS');
   const [filtroCausal, setFiltroCausal] = useState('TODAS');
@@ -224,6 +226,13 @@ export default function App() {
     return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenes]);
 
+  const opcionesZonaGeo = useMemo(() => {
+    const valores = new Set(
+      ordenes.map((o) => (o.zona_geografica || '').trim()).filter(Boolean)
+    );
+    return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+  }, [ordenes]);
+
   const opcionesActividad = useMemo(() => {
     const valores = new Set(
       ordenes.map((o) => (o.actividad_folio || '').trim()).filter(Boolean)
@@ -255,6 +264,7 @@ export default function App() {
   function limpiarFiltros() {
     setFiltroTexto('');
     setFiltroCuadrilla('TODAS');
+    setFiltroZonaGeo('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
     setFiltroCausal('TODAS');
@@ -279,6 +289,7 @@ export default function App() {
           String(o.contrato ?? '').trim().toLowerCase().includes(q) ||
           String(o.producto ?? '').trim().toLowerCase().includes(q) ||
           (o.direccion || '').toLowerCase().includes(q) ||
+          (o.zona_geografica || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
           (o.actividad_folio || '').toLowerCase().includes(q) ||
           (o.estado_orden || '').toLowerCase().includes(q) ||
@@ -287,6 +298,10 @@ export default function App() {
       }
 
       if (filtroCuadrilla !== 'TODAS' && (o.desunidad || '').trim() !== filtroCuadrilla) {
+        return false;
+      }
+
+      if (filtroZonaGeo !== 'TODAS' && (o.zona_geografica || '').trim() !== filtroZonaGeo) {
         return false;
       }
 
@@ -345,6 +360,7 @@ export default function App() {
     ordenes,
     filtroTexto,
     filtroCuadrilla,
+    filtroZonaGeo,
     filtroActividad,
     filtroEstado,
     filtroCausal,
@@ -363,6 +379,7 @@ export default function App() {
       CONTRATO: o.contrato ?? '',
       DIRECCION: o.direccion ?? '',
       BARRIO: o.barrio ?? '',
+      ZONA_GEOGRAFICA: o.zona_geografica ?? '',
       CUADRILLA: o.desunidad ?? '',
       ACTIVIDAD: o.actividad_folio ?? '',
       ESTADO: o.estado_orden ?? '',
@@ -609,12 +626,27 @@ export default function App() {
                   <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Orden, contrato, dirección, causal..."
+                    placeholder="Orden, contrato, dirección, zona, causal..."
                     value={filtroTexto}
                     onChange={(e) => setFiltroTexto(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white focus:outline-none focus:border-blue-500"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Zona Geográfica</label>
+                <select
+                  value={filtroZonaGeo}
+                  onChange={(e) => setFiltroZonaGeo(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesZonaGeo.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -717,7 +749,7 @@ export default function App() {
                 />
               </div>
 
-              <div className="flex items-center pt-4">
+              <div className="sm:col-span-2 lg:col-span-5 flex items-center pt-1">
                 <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -776,6 +808,17 @@ export default function App() {
                         <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
                         <td className="p-3 font-mono">{o.contrato}</td>
                         <td className="p-3">{o.direccion}</td>
+                        <td className="p-3 whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                              String(o.zona_geografica || '').toUpperCase() === 'RURAL'
+                                ? 'bg-amber-950/80 text-amber-300 border border-amber-800/70'
+                                : 'bg-cyan-950/80 text-cyan-300 border border-cyan-800/70'
+                            }`}
+                          >
+                            {o.zona_geografica || '-'}
+                          </span>
+                        </td>
                         <td className="p-3">{o.desunidad}</td>
                         <td className="p-3">{o.actividad_folio}</td>
                         <td className="p-3">{o.estado_orden}</td>
