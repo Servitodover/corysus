@@ -2,7 +2,7 @@
 import { supabase } from '../lib/supabaseClient';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { FileDown, Layers, Calendar, Hash, CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
+import { FileDown, Layers, Calendar, Hash, CheckCircle2, AlertCircle, RefreshCw, UserCheck } from 'lucide-react';
 
 const MESES_ES = [
   'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
@@ -35,6 +35,19 @@ function normalizarTexto(valor) {
     .toUpperCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
+}
+
+function obtenerValorResponsablePdf(o, criterio) {
+  if (criterio === 'NOMBRE_TECNICO') {
+    const tec = String(o.nombre_tecnico || '').trim();
+    if (tec) return tec;
+    const usr = String(o.usuario_legaliza || '').trim();
+    if (usr) return usr;
+    return String(o.desunidad || '').trim();
+  }
+  const des = String(o.desunidad || '').trim();
+  if (des) return des;
+  return String(o.nombre_tecnico || o.usuario_legaliza || '').trim();
 }
 
 function clasificarActividad(o) {
@@ -76,6 +89,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
   const [fechaDesde, setFechaDesde] = useState(hoyBogota);
   const [fechaHasta, setFechaHasta] = useState(hoyBogota);
+  const [criterioResponsable, setCriterioResponsable] = useState('DESUNIDAD');
   const [ordenesFoliacion, setOrdenesFoliacion] = useState([]);
   const [cargando, setCargando] = useState(false);
 
@@ -105,7 +119,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       while (seguir) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
-          .select('order_id, contrato, desunidad, actividad_folio, actividad_desc, estado_orden, fecha_legalizacion')
+          .select('order_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_legalizacion')
           .eq('zona_id', zonaActiva.zona_id)
           .not('fecha_legalizacion', 'is', null)
           .gte('fecha_legalizacion', inicioIso)
@@ -228,6 +242,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
     const config = titulosMap[tipo];
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
+    const etiquetaColumnaResp = criterioResponsable === 'NOMBRE_TECNICO' ? 'NOMBRE_TECNICO' : 'DESUNIDAD';
 
     const porDia = new Map();
     listaOrdenes.forEach((o) => {
@@ -256,7 +271,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         const fila = [
           String(o.order_id || ''),
           String(o.contrato || ''),
-          String(o.desunidad || '').trim(),
+          obtenerValorResponsablePdf(o, criterioResponsable),
           obtenerEtiquetaActividadFila(o, tipo),
           String(folioActual),
           fechaCorta
@@ -268,7 +283,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       autoTable(doc, {
         startY: 16,
         margin: { top: 22, left: 10, right: 10, bottom: 12 },
-        head: [['NRO_ORDEN', 'CONTRATO', 'DESUNIDAD', 'ACTIVIDAD', 'FOLIO', 'FECHA']],
+        head: [['NRO_ORDEN', 'CONTRATO', etiquetaColumnaResp, 'ACTIVIDAD', 'FOLIO', 'FECHA']],
         body: filasTabla,
         theme: 'grid',
         styles: {
@@ -304,8 +319,9 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       });
     }
 
+    const sufijoCriterio = criterioResponsable === 'NOMBRE_TECNICO' ? 'TECNICO' : 'DESUNIDAD';
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
-    doc.save(`${config.archivo}_${zonaSlug}_${fechaDesde}_a_${fechaHasta}.pdf`);
+    doc.save(`${config.archivo}_${sufijoCriterio}_${zonaSlug}_${fechaDesde}_a_${fechaHasta}.pdf`);
   }
 
   function descargarTodosLosArchivos() {
@@ -364,7 +380,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-slate-800 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-slate-800 text-xs">
           <div>
             <label className="block text-slate-400 mb-1 flex items-center gap-1">
               <Calendar size={13} /> Fecha Legalización Desde
@@ -388,6 +404,20 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white"
             />
           </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1 flex items-center gap-1">
+              <UserCheck size={13} /> Generar PDF por
+            </label>
+            <select
+              value={criterioResponsable}
+              onChange={(e) => setCriterioResponsable(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white"
+            >
+              <option value="DESUNIDAD">Desunidad (Cuadrilla)</option>
+              <option value="NOMBRE_TECNICO">Nombre Técnico</option>
+            </select>
+          </div>
         </div>
 
         <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-3.5 py-2.5 text-[11px] text-slate-400 flex flex-wrap items-center gap-4">
@@ -400,6 +430,12 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           </span>
           <span>
             A foliarse en rango: <strong className="text-emerald-300">{estadisticas.enRangoCerradas}</strong>
+          </span>
+          <span>
+            Criterio PDF actual:{' '}
+            <strong className="text-blue-300">
+              {criterioResponsable === 'NOMBRE_TECNICO' ? 'Nombre Técnico' : 'Desunidad'}
+            </strong>
           </span>
         </div>
       </div>
