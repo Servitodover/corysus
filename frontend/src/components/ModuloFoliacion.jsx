@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
@@ -87,7 +87,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   useEffect(() => {
     if (!zonaActiva?.zona_id) return;
     cargarOrdenesLegalizadas();
-  }, [zonaActiva?.zona_id, fechaDesde, fechaHasta]);
+  }, [zonaActiva?.zona_id, fechaDesde, fechaHasta, ordenes]);
 
   async function cargarOrdenesLegalizadas() {
     setCargando(true);
@@ -98,7 +98,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       const finIso = `${finBase}T23:59:59.999-05:00`;
 
       const acumulado = [];
-      const tamPagina = 1000;
+      const tamPagina = 500;
       let desde = 0;
       let seguir = true;
 
@@ -124,10 +124,29 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         }
       }
 
-      setOrdenesFoliacion(acumulado);
+      const mapaUnicos = new Map();
+      for (const item of acumulado) {
+        mapaUnicos.set(String(item.order_id), item);
+      }
+
+      for (const o of ordenes || []) {
+        if (o.zona_id && zonaActiva?.zona_id && o.zona_id !== zonaActiva.zona_id) continue;
+        if (!o.fecha_legalizacion) continue;
+        const isoLeg = extraerFechaISO(o.fecha_legalizacion);
+        if (!isoLeg) continue;
+        if (fechaDesde && isoLeg < fechaDesde) continue;
+        if (fechaHasta && isoLeg > fechaHasta) continue;
+
+        const key = String(o.order_id);
+        if (!mapaUnicos.has(key)) {
+          mapaUnicos.set(key, o);
+        }
+      }
+
+      setOrdenesFoliacion(Array.from(mapaUnicos.values()));
     } catch (err) {
       console.error('Error cargando órdenes legalizadas para foliación:', err);
-      setOrdenesFoliacion(ordenes);
+      setOrdenesFoliacion(ordenes || []);
     } finally {
       setCargando(false);
     }
