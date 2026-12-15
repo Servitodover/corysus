@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Trophy, DollarSign, CreditCard, Layers } from 'lucide-react';
+﻿import { useMemo, useState } from 'react';
+import { Trophy, DollarSign, CreditCard, Layers, UserCheck } from 'lucide-react';
 
 const formatoCOP = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -7,7 +7,21 @@ const formatoCOP = new Intl.NumberFormat('es-CO', {
   maximumFractionDigits: 0
 });
 
+function obtenerEtiquetaAgrupacion(o, agruparPor) {
+  if (agruparPor === 'NOMBRE_TECNICO') {
+    const tec = String(o.nombre_tecnico || '').trim();
+    if (tec) return tec;
+    const usr = String(o.usuario_legaliza || '').trim();
+    if (usr) return usr;
+    const cuad = String(o.desunidad || '').trim();
+    return cuad || 'SIN TECNICO';
+  }
+  const cuad = String(o.desunidad || '').trim();
+  return cuad || 'SIN CUADRILLA';
+}
+
 export default function DashboardCartera({ ordenes = [], zonaActiva }) {
+  const [agruparPor, setAgruparPor] = useState('DESUNIDAD');
   const [actividadSel, setActividadSel] = useState('TODAS');
   const [desde, setDesde] = useState('');
   const [hasta, setHasta] = useState('');
@@ -19,7 +33,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     return ['TODAS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenes]);
 
-  const rankingCuadrillas = useMemo(() => {
+  const rankingResponsables = useMemo(() => {
     const tDesde = desde ? new Date(`${desde}T00:00:00`).getTime() : null;
     const tHasta = hasta ? new Date(`${hasta}T23:59:59.999`).getTime() : null;
 
@@ -34,10 +48,10 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       return true;
     });
 
-    const porCuadrilla = new Map();
+    const porResponsable = new Map();
 
     for (const o of filtradas) {
-      const nombre = (o.desunidad || 'SIN CUADRILLA').trim();
+      const nombre = obtenerEtiquetaAgrupacion(o, agruparPor);
       const pago = Number(o.valor_pago) || 0;
       const financiado = Number(o.valor_financiado) || 0;
       const recuperado =
@@ -45,9 +59,9 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           ? Number(o.cartera_recuperada) || 0
           : pago + financiado;
 
-      if (!porCuadrilla.has(nombre)) {
-        porCuadrilla.set(nombre, {
-          cuadrilla: nombre,
+      if (!porResponsable.has(nombre)) {
+        porResponsable.set(nombre, {
+          responsable: nombre,
           ordenes: 0,
           ordenesRecuperadas: 0,
           pagos: 0,
@@ -56,7 +70,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         });
       }
 
-      const acc = porCuadrilla.get(nombre);
+      const acc = porResponsable.get(nombre);
       acc.ordenes += 1;
       if (recuperado > 0) acc.ordenesRecuperadas += 1;
       acc.pagos += pago;
@@ -64,11 +78,11 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       acc.recuperado += recuperado;
     }
 
-    return Array.from(porCuadrilla.values()).sort((a, b) => b.recuperado - a.recuperado);
-  }, [ordenes, actividadSel, desde, hasta]);
+    return Array.from(porResponsable.values()).sort((a, b) => b.recuperado - a.recuperado);
+  }, [ordenes, agruparPor, actividadSel, desde, hasta]);
 
   const totales = useMemo(() => {
-    return rankingCuadrillas.reduce(
+    return rankingResponsables.reduce(
       (acc, item) => {
         acc.ordenes += item.ordenes;
         acc.pagos += item.pagos;
@@ -78,21 +92,23 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       },
       { ordenes: 0, pagos: 0, financiado: 0, recuperado: 0 }
     );
-  }, [rankingCuadrillas]);
+  }, [rankingResponsables]);
 
   const maxRecuperado = useMemo(() => {
-    return Math.max(1, ...rankingCuadrillas.map((r) => r.recuperado));
-  }, [rankingCuadrillas]);
+    return Math.max(1, ...rankingResponsables.map((r) => r.recuperado));
+  }, [rankingResponsables]);
 
-  const lider = rankingCuadrillas[0];
+  const lider = rankingResponsables[0];
+  const esTecnico = agruparPor === 'NOMBRE_TECNICO';
+  const etiquetaSingular = esTecnico ? 'Nombre Técnico' : 'Cuadrilla / Desunidad';
+  const etiquetaPlural = esTecnico ? 'Nombres Técnicos' : 'Cuadrillas';
 
   return (
     <div className="space-y-6">
-      {/* Filtros del Dashboard */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-end justify-between gap-4 text-xs">
         <div>
           <h3 className="font-bold text-sm text-white">
-            Recuperación de Cartera por Cuadrilla — {zonaActiva?.zona_nombre || ''}
+            Recuperación de Cartera por {etiquetaSingular} — {zonaActiva?.zona_nombre || ''}
           </h3>
           <p className="text-slate-400">
             Pagos + Financiaciones asociadas a las órdenes de la zona
@@ -100,6 +116,19 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         </div>
 
         <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label className="block text-slate-400 mb-1 flex items-center gap-1">
+              <UserCheck size={12} /> Agrupar por
+            </label>
+            <select
+              value={agruparPor}
+              onChange={(e) => setAgruparPor(e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+            >
+              <option value="DESUNIDAD">Desunidad (Cuadrilla)</option>
+              <option value="NOMBRE_TECNICO">Nombre Técnico</option>
+            </select>
+          </div>
           <div>
             <label className="block text-slate-400 mb-1">Actividad</label>
             <select
@@ -135,7 +164,6 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
-      {/* Tarjetas KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
@@ -148,11 +176,11 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-            <span>Cuadrilla Líder</span>
+            <span>{esTecnico ? 'Técnico Líder' : 'Cuadrilla Líder'}</span>
             <Trophy size={16} className="text-amber-400" />
           </div>
           <p className="text-sm font-bold text-white truncate">
-            {lider ? lider.cuadrilla : 'Sin datos'}
+            {lider ? lider.responsable : 'Sin datos'}
           </p>
           <p className="text-xs text-amber-400 font-semibold mt-1">
             {lider ? formatoCOP.format(lider.recuperado) : '$ 0'}
@@ -180,17 +208,16 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
-      {/* Ranking visual y tabla por cuadrilla */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-800 font-semibold text-sm">
-          Ranking de Cuadrillas por Cartera Recuperada
+          Ranking de {etiquetaPlural} por Cartera Recuperada
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-800/90 text-slate-300 uppercase">
               <tr>
                 <th className="p-3 w-12">#</th>
-                <th className="p-3">Cuadrilla</th>
+                <th className="p-3">{etiquetaSingular}</th>
                 <th className="p-3 text-right">Órdenes</th>
                 <th className="p-3 text-right">Con Recup.</th>
                 <th className="p-3 text-right">Pagos</th>
@@ -200,19 +227,19 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {rankingCuadrillas.length === 0 ? (
+              {rankingResponsables.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="p-6 text-center text-slate-400">
                     No hay registros de cartera para los filtros seleccionados.
                   </td>
                 </tr>
               ) : (
-                rankingCuadrillas.map((fila, idx) => {
+                rankingResponsables.map((fila, idx) => {
                   const pct = Math.round((fila.recuperado / maxRecuperado) * 100);
                   return (
-                    <tr key={fila.cuadrilla} className="hover:bg-slate-800/40">
+                    <tr key={fila.responsable} className="hover:bg-slate-800/40">
                       <td className="p-3 font-mono text-slate-400">{idx + 1}</td>
-                      <td className="p-3 font-semibold text-white">{fila.cuadrilla}</td>
+                      <td className="p-3 font-semibold text-white">{fila.responsable}</td>
                       <td className="p-3 text-right font-mono">{fila.ordenes}</td>
                       <td className="p-3 text-right font-mono text-slate-300">
                         {fila.ordenesRecuperadas}
