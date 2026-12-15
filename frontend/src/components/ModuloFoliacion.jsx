@@ -94,25 +94,40 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     try {
       const inicioBase = fechaDesde || fechaHasta || hoyBogota;
       const finBase = fechaHasta || fechaDesde || hoyBogota;
-      // Ventana ampliada en UTC para cubrir todo el rango en America/Bogota (-05:00)
       const inicioIso = `${inicioBase}T00:00:00-05:00`;
       const finIso = `${finBase}T23:59:59.999-05:00`;
 
-      const { data, error } = await supabase
-        .from('ordenes_operativas')
-        .select('order_id, contrato, desunidad, actividad_folio, actividad_desc, estado_orden, fecha_legalizacion')
-        .eq('zona_id', zonaActiva.zona_id)
-        .not('fecha_legalizacion', 'is', null)
-        .gte('fecha_legalizacion', inicioIso)
-        .lte('fecha_legalizacion', finIso)
-        .order('order_id', { ascending: true })
-        .limit(10000);
+      const acumulado = [];
+      const tamPagina = 1000;
+      let desde = 0;
+      let seguir = true;
 
-      if (!error && Array.isArray(data)) {
-        setOrdenesFoliacion(data);
-      } else {
-        setOrdenesFoliacion(ordenes);
+      while (seguir) {
+        const { data, error } = await supabase
+          .from('ordenes_operativas')
+          .select('order_id, contrato, desunidad, actividad_folio, actividad_desc, estado_orden, fecha_legalizacion')
+          .eq('zona_id', zonaActiva.zona_id)
+          .not('fecha_legalizacion', 'is', null)
+          .gte('fecha_legalizacion', inicioIso)
+          .lte('fecha_legalizacion', finIso)
+          .order('order_id', { ascending: true })
+          .range(desde, desde + tamPagina - 1);
+
+        if (error) throw error;
+
+        if (data && data.length > 0) {
+          acumulado.push(...data);
+          desde += tamPagina;
+          if (data.length < tamPagina) seguir = false;
+        } else {
+          seguir = false;
+        }
       }
+
+      setOrdenesFoliacion(acumulado);
+    } catch (err) {
+      console.error('Error cargando órdenes legalizadas para foliación:', err);
+      setOrdenesFoliacion(ordenes);
     } finally {
       setCargando(false);
     }
