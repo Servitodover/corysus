@@ -122,18 +122,21 @@ function clasificarTipo(o) {
 }
 
 function obtenerEtiquetaResponsable(o, agruparPor) {
-  if (agruparPor === 'CUADRILLA') {
-    const cuad = String(o.desunidad || o.nombre_tecnico || 'SIN CUADRILLA').trim();
-    return normalizarTexto(cuad) || 'SIN CUADRILLA';
+  if (agruparPor === 'NOMBRE_TECNICO') {
+    const persona = String(
+      o.nombre_tecnico || o.usuario_legaliza || o.desunidad || 'SIN TECNICO'
+    ).trim();
+    return normalizarTexto(persona) || 'SIN TECNICO';
   }
-  const persona = String(
-    o.nombre_tecnico || o.usuario_legaliza || o.desunidad || 'SIN ASIGNAR'
-  ).trim();
-  return normalizarTexto(persona) || 'SIN ASIGNAR';
+  const cuad = String(o.desunidad || o.nombre_tecnico || 'SIN DESUNIDAD').trim();
+  return normalizarTexto(cuad) || 'SIN DESUNIDAD';
 }
 
 function obtenerClaveResponsable(o, agruparPor) {
   const etiqueta = obtenerEtiquetaResponsable(o, agruparPor);
+  if (agruparPor === 'NOMBRE_TECNICO') {
+    return etiqueta;
+  }
   return limpiarPrefijoCuadrilla(etiqueta) || etiqueta;
 }
 
@@ -152,7 +155,7 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
   const [cargando, setCargando] = useState(false);
   const [errorCarga, setErrorCarga] = useState('');
 
-  const [agruparPor, setAgruparPor] = useState('CUADRILLA');
+  const [agruparPor, setAgruparPor] = useState('DESUNIDAD');
   const [filtroResponsable, setFiltroResponsable] = useState('TODOS');
   const [filtroTipo, setFiltroTipo] = useState('TODOS');
   const [filtroCausal, setFiltroCausal] = useState('TODAS');
@@ -506,6 +509,9 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
   const lider = filasGrilla[0];
   const topGrafico = filasGrilla.slice(0, 10);
   const maxBarraGrafico = Math.max(1, ...topGrafico.map((r) => r.totalActividades));
+  const esTecnico = agruparPor === 'NOMBRE_TECNICO';
+  const etiquetaSingular = esTecnico ? 'Nombre Técnico' : 'Desunidad';
+  const etiquetaPlural = esTecnico ? 'Nombres Técnicos' : 'Desunidades';
 
   return (
     <div className="space-y-6">
@@ -541,15 +547,13 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
               onChange={(e) => setAgruparPor(e.target.value)}
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
             >
-              <option value="CUADRILLA">Cuadrilla</option>
-              <option value="PERSONA">Operario / Técnico</option>
+              <option value="DESUNIDAD">Desunidad</option>
+              <option value="NOMBRE_TECNICO">Nombre Técnico</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">
-              {agruparPor === 'CUADRILLA' ? 'Cuadrilla' : 'Operario'}
-            </label>
+            <label className="block text-slate-400 mb-1">{etiquetaSingular}</label>
             <select
               value={filtroResponsable}
               onChange={(e) => setFiltroResponsable(e.target.value)}
@@ -779,7 +783,7 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h4 className="font-semibold text-sm text-white flex items-center gap-2">
             <BarChart3 size={16} className="text-emerald-400" />
-            Gráfico de Cierre y Efectividad (Top {topGrafico.length} — {agruparPor === 'CUADRILLA' ? 'Cuadrillas' : 'Operarios'})
+            Gráfico de Cierre y Efectividad (Top {topGrafico.length} — {etiquetaPlural})
           </h4>
           <div className="flex items-center gap-4 text-[11px] text-slate-300">
             <span className="inline-flex items-center gap-1.5">
@@ -850,13 +854,13 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-800 font-semibold text-sm flex items-center gap-2">
           <BarChart3 size={16} className="text-blue-400" />
-          Detalle por {agruparPor === 'CUADRILLA' ? 'Cuadrilla' : 'Operario'}
+          Detalle por {etiquetaSingular}
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-800/95 text-slate-300 uppercase">
               <tr>
-                <th className="p-3">{agruparPor === 'CUADRILLA' ? 'Cuadrilla' : 'Operario'}</th>
+                <th className="p-3">{etiquetaSingular}</th>
                 <th className="p-3 text-right">Asignadas</th>
                 <th className="p-3 text-right">Cerradas</th>
                 <th className="p-3 text-right">Pendientes</th>
