@@ -28,7 +28,8 @@ import {
   Layers,
   GitCompare,
   Users,
-  Settings
+  Settings,
+  Phone
 } from 'lucide-react';
 
 const SUPERADMIN_EMAIL = 'edgardogcz@gmail.com';
@@ -39,6 +40,7 @@ const COLUMNAS_ORDENES = [
   { key: 'direccion', label: 'Dirección', tipo: 'string' },
   { key: 'zona_geografica', label: 'Zona Geográfica', tipo: 'string' },
   { key: 'desunidad', label: 'Cuadrilla', tipo: 'string' },
+  { key: 'nombre_tecnico', label: 'Técnico', tipo: 'string' },
   { key: 'actividad_folio', label: 'Actividad', tipo: 'string' },
   { key: 'estado_orden', label: 'Estado', tipo: 'string' },
   { key: 'estado_causal', label: 'Causalidad', tipo: 'string' },
@@ -61,6 +63,7 @@ export default function App() {
 
   const [filtroTexto, setFiltroTexto] = useState('');
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
+  const [filtroTecnico, setFiltroTecnico] = useState('TODOS');
   const [filtroZonaGeo, setFiltroZonaGeo] = useState('TODAS');
   const [filtroActividad, setFiltroActividad] = useState('TODAS');
   const [filtroEstado, setFiltroEstado] = useState('TODOS');
@@ -226,6 +229,13 @@ export default function App() {
     return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenes]);
 
+  const opcionesTecnico = useMemo(() => {
+    const valores = new Set(
+      ordenes.map((o) => (o.nombre_tecnico || '').trim()).filter(Boolean)
+    );
+    return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+  }, [ordenes]);
+
   const opcionesZonaGeo = useMemo(() => {
     const valores = new Set(
       ordenes.map((o) => (o.zona_geografica || '').trim()).filter(Boolean)
@@ -264,6 +274,7 @@ export default function App() {
   function limpiarFiltros() {
     setFiltroTexto('');
     setFiltroCuadrilla('TODAS');
+    setFiltroTecnico('TODOS');
     setFiltroZonaGeo('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
@@ -291,6 +302,7 @@ export default function App() {
           (o.direccion || '').toLowerCase().includes(q) ||
           (o.zona_geografica || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
+          (o.nombre_tecnico || '').toLowerCase().includes(q) ||
           (o.actividad_folio || '').toLowerCase().includes(q) ||
           (o.estado_orden || '').toLowerCase().includes(q) ||
           (o.estado_causal || '').toLowerCase().includes(q);
@@ -298,6 +310,10 @@ export default function App() {
       }
 
       if (filtroCuadrilla !== 'TODAS' && (o.desunidad || '').trim() !== filtroCuadrilla) {
+        return false;
+      }
+
+      if (filtroTecnico !== 'TODOS' && (o.nombre_tecnico || '').trim() !== filtroTecnico) {
         return false;
       }
 
@@ -360,6 +376,7 @@ export default function App() {
     ordenes,
     filtroTexto,
     filtroCuadrilla,
+    filtroTecnico,
     filtroZonaGeo,
     filtroActividad,
     filtroEstado,
@@ -381,6 +398,7 @@ export default function App() {
       BARRIO: o.barrio ?? '',
       ZONA_GEOGRAFICA: o.zona_geografica ?? '',
       CUADRILLA: o.desunidad ?? '',
+      TECNICO: o.nombre_tecnico ?? '',
       ACTIVIDAD: o.actividad_folio ?? '',
       ESTADO: o.estado_orden ?? '',
       CAUSALIDAD: o.estado_causal ?? '',
@@ -415,24 +433,31 @@ export default function App() {
 
   if (!session || !contexto) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4">
-        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center shadow-2xl">
-          <h1 className="text-2xl font-bold text-white mb-2">CORYSUS Operaciones</h1>
-          <p className="text-slate-400 text-sm mb-6">
-            Control de Cortes, Reconexiones, Actas FT-OP-005, Foliación y Custodia de Elementos
-          </p>
-          {errorAuth && (
-            <div className="mb-4 p-3 rounded-lg bg-red-950/60 border border-red-800 text-red-300 text-xs">
-              {errorAuth}
-            </div>
-          )}
-          <button
-            onClick={loginGoogle}
-            className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-xl transition cursor-pointer"
-          >
-            Ingresar con cuenta Google autorizada
-          </button>
+      <div className="min-h-screen flex flex-col justify-between bg-slate-950 px-4">
+        <div className="flex-1 flex items-center justify-center py-8">
+          <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center shadow-2xl">
+            <h1 className="text-2xl font-bold text-white mb-2">CORYSUS Operaciones</h1>
+            <p className="text-slate-400 text-sm mb-6">
+              Control de Cortes, Reconexiones, Actas FT-OP-005, Foliación y Custodia de Elementos
+            </p>
+            {errorAuth && (
+              <div className="mb-4 p-3 rounded-lg bg-red-950/60 border border-red-800 text-red-300 text-xs">
+                {errorAuth}
+              </div>
+            )}
+            <button
+              onClick={loginGoogle}
+              className="w-full py-3 px-4 bg-blue-600 hover:bg-blue-500 text-white font-medium rounded-xl transition cursor-pointer"
+            >
+              Ingresar con cuenta Google autorizada
+            </button>
+          </div>
         </div>
+
+        <footer className="py-4 text-center text-[11px] text-slate-500 border-t border-slate-900">
+          Desarrollado por <strong className="text-slate-300">SION INGENIERÍA DE SOFTWARE S.A.S.</strong> • Cel:{' '}
+          <strong className="text-slate-300">3207889633</strong> • Copyright © 2026 SION INGENIERÍA DE SOFTWARE S.A.S.
+        </footer>
       </div>
     );
   }
@@ -444,7 +469,7 @@ export default function App() {
       : 'border-transparent text-slate-400 hover:text-slate-200');
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
+    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
       <header className="bg-slate-900 border-b border-slate-800 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4">
           {zonaActiva?.logo_url ? (
@@ -554,7 +579,7 @@ export default function App() {
         )}
       </nav>
 
-      <main className="p-6">
+      <main className="p-6 flex-1">
         {tab === 'dashboard' && (
           <DashboardCartera ordenes={ordenes} zonaActiva={zonaActiva} />
         )}
@@ -619,14 +644,14 @@ export default function App() {
               </div>
             </div>
 
-            <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+            <div className="p-4 bg-slate-950/50 border-b border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
               <div>
                 <label className="block text-slate-400 mb-1">Búsqueda rápida</label>
                 <div className="relative">
                   <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Orden, contrato, dirección, zona, causal..."
+                    placeholder="Orden, contrato, cuadrilla, técnico, causal..."
                     value={filtroTexto}
                     onChange={(e) => setFiltroTexto(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white focus:outline-none focus:border-blue-500"
@@ -659,6 +684,21 @@ export default function App() {
                   {opcionesCuadrilla.map((c) => (
                     <option key={c} value={c}>
                       {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Técnico</label>
+                <select
+                  value={filtroTecnico}
+                  onChange={(e) => setFiltroTecnico(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesTecnico.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
                     </option>
                   ))}
                 </select>
@@ -749,7 +789,7 @@ export default function App() {
                 />
               </div>
 
-              <div className="sm:col-span-2 lg:col-span-5 flex items-center pt-1">
+              <div className="flex items-center pt-4">
                 <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
                   <input
                     type="checkbox"
@@ -757,7 +797,7 @@ export default function App() {
                     onChange={(e) => setSoloPendienteLeg(e.target.checked)}
                     className="rounded border-slate-600 bg-slate-800 text-blue-500 focus:ring-0"
                   />
-                  Solo pendientes de legalización
+                  Solo pendientes legalización
                 </label>
               </div>
             </div>
@@ -819,7 +859,8 @@ export default function App() {
                             {o.zona_geografica || '-'}
                           </span>
                         </td>
-                        <td className="p-3">{o.desunidad}</td>
+                        <td className="p-3">{o.desunidad || '-'}</td>
+                        <td className="p-3 text-slate-200">{o.nombre_tecnico || '-'}</td>
                         <td className="p-3">{o.actividad_folio}</td>
                         <td className="p-3">{o.estado_orden}</td>
                         <td className="p-3 text-amber-300">{o.estado_causal || '-'}</td>
@@ -868,6 +909,19 @@ export default function App() {
           />
         )}
       </main>
+
+      <footer className="bg-slate-900/90 border-t border-slate-800 px-6 py-3.5 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          Acerca de: desarrollado por{' '}
+          <strong className="text-white">SION INGENIERÍA DE SOFTWARE S.A.S.</strong> •{' '}
+          <span className="inline-flex items-center gap-1 text-slate-300">
+            <Phone size={12} className="text-emerald-400" /> Cel: <strong>3207889633</strong>
+          </span>
+        </div>
+        <div className="text-[11px] text-slate-500">
+          Copyright © 2026 SION INGENIERÍA DE SOFTWARE S.A.S. Todos los derechos reservados.
+        </div>
+      </footer>
     </div>
   );
 }
