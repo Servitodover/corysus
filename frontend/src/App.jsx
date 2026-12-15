@@ -48,6 +48,17 @@ const COLUMNAS_ORDENES = [
   { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
 ];
 
+function obtenerTecnicoVisible(o) {
+  const nom = String(o?.nombre_tecnico || '').trim();
+  if (nom) return nom;
+  const usr = String(o?.usuario_legaliza || '').trim();
+  if (usr) return usr;
+  if (o?.cod_tecnico !== null && o?.cod_tecnico !== undefined && String(o.cod_tecnico).trim() !== '') {
+    return `COD. ${String(o.cod_tecnico).trim()}`;
+  }
+  return '';
+}
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [contexto, setContexto] = useState(null);
@@ -231,7 +242,7 @@ export default function App() {
 
   const opcionesTecnico = useMemo(() => {
     const valores = new Set(
-      ordenes.map((o) => (o.nombre_tecnico || '').trim()).filter(Boolean)
+      ordenes.map((o) => obtenerTecnicoVisible(o)).filter(Boolean)
     );
     return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenes]);
@@ -294,6 +305,8 @@ export default function App() {
     const dLegHasta = legHasta ? new Date(`${legHasta}T23:59:59.999`).getTime() : null;
 
     const filtradas = ordenes.filter((o) => {
+      const tecVisible = obtenerTecnicoVisible(o);
+
       if (q) {
         const coincide =
           String(o.order_id ?? '').trim().toLowerCase().includes(q) ||
@@ -302,7 +315,7 @@ export default function App() {
           (o.direccion || '').toLowerCase().includes(q) ||
           (o.zona_geografica || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
-          (o.nombre_tecnico || '').toLowerCase().includes(q) ||
+          tecVisible.toLowerCase().includes(q) ||
           (o.actividad_folio || '').toLowerCase().includes(q) ||
           (o.estado_orden || '').toLowerCase().includes(q) ||
           (o.estado_causal || '').toLowerCase().includes(q);
@@ -313,7 +326,7 @@ export default function App() {
         return false;
       }
 
-      if (filtroTecnico !== 'TODOS' && (o.nombre_tecnico || '').trim() !== filtroTecnico) {
+      if (filtroTecnico !== 'TODOS' && tecVisible !== filtroTecnico) {
         return false;
       }
 
@@ -350,8 +363,8 @@ export default function App() {
     const factor = ordenColumna.dir === 'asc' ? 1 : -1;
 
     return [...filtradas].sort((a, b) => {
-      const valA = a[colDef.key];
-      const valB = b[colDef.key];
+      const valA = colDef.key === 'nombre_tecnico' ? obtenerTecnicoVisible(a) : a[colDef.key];
+      const valB = colDef.key === 'nombre_tecnico' ? obtenerTecnicoVisible(b) : b[colDef.key];
 
       if (colDef.tipo === 'number') {
         return ((Number(valA) || 0) - (Number(valB) || 0)) * factor;
@@ -398,7 +411,7 @@ export default function App() {
       BARRIO: o.barrio ?? '',
       ZONA_GEOGRAFICA: o.zona_geografica ?? '',
       CUADRILLA: o.desunidad ?? '',
-      TECNICO: o.nombre_tecnico ?? '',
+      TECNICO: obtenerTecnicoVisible(o),
       ACTIVIDAD: o.actividad_folio ?? '',
       ESTADO: o.estado_orden ?? '',
       CAUSALIDAD: o.estado_causal ?? '',
@@ -843,39 +856,42 @@ export default function App() {
                       </td>
                     </tr>
                   ) : (
-                    ordenesProcesadas.map((o) => (
-                      <tr key={o.order_id} className="hover:bg-slate-800/40">
-                        <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
-                        <td className="p-3 font-mono">{o.contrato}</td>
-                        <td className="p-3">{o.direccion}</td>
-                        <td className="p-3 whitespace-nowrap">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                              String(o.zona_geografica || '').toUpperCase() === 'RURAL'
-                                ? 'bg-amber-950/80 text-amber-300 border border-amber-800/70'
-                                : 'bg-cyan-950/80 text-cyan-300 border border-cyan-800/70'
-                            }`}
-                          >
-                            {o.zona_geografica || '-'}
-                          </span>
-                        </td>
-                        <td className="p-3">{o.desunidad || '-'}</td>
-                        <td className="p-3 text-slate-200">{o.nombre_tecnico || '-'}</td>
-                        <td className="p-3">{o.actividad_folio}</td>
-                        <td className="p-3">{o.estado_orden}</td>
-                        <td className="p-3 text-amber-300">{o.estado_causal || '-'}</td>
-                        <td className="p-3 whitespace-nowrap">
-                          {o.fecha_asignacion
-                            ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
-                            : '-'}
-                        </td>
-                        <td className="p-3 whitespace-nowrap">
-                          {o.fecha_legalizacion
-                            ? new Date(o.fecha_legalizacion).toLocaleDateString('es-CO')
-                            : 'Pendiente'}
-                        </td>
-                      </tr>
-                    ))
+                    ordenesProcesadas.map((o) => {
+                      const tec = obtenerTecnicoVisible(o);
+                      return (
+                        <tr key={o.order_id} className="hover:bg-slate-800/40">
+                          <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
+                          <td className="p-3 font-mono">{o.contrato}</td>
+                          <td className="p-3">{o.direccion}</td>
+                          <td className="p-3 whitespace-nowrap">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                String(o.zona_geografica || '').toUpperCase() === 'RURAL'
+                                  ? 'bg-amber-950/80 text-amber-300 border border-amber-800/70'
+                                  : 'bg-cyan-950/80 text-cyan-300 border border-cyan-800/70'
+                              }`}
+                            >
+                              {o.zona_geografica || '-'}
+                            </span>
+                          </td>
+                          <td className="p-3">{o.desunidad || '-'}</td>
+                          <td className="p-3 text-slate-200">{tec || '-'}</td>
+                          <td className="p-3">{o.actividad_folio}</td>
+                          <td className="p-3">{o.estado_orden}</td>
+                          <td className="p-3 text-amber-300">{o.estado_causal || '-'}</td>
+                          <td className="p-3 whitespace-nowrap">
+                            {o.fecha_asignacion
+                              ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
+                              : '-'}
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            {o.fecha_legalizacion
+                              ? new Date(o.fecha_legalizacion).toLocaleDateString('es-CO')
+                              : 'Pendiente'}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
