@@ -44,6 +44,15 @@ function formatearFechaCorta(yyyyMmDd) {
   return yyyyMmDd;
 }
 
+function extraerFechaBogotaISO(valor) {
+  if (!valor) return '';
+  const str = String(valor).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('sv-SE', { timeZone: 'America/Bogota' });
+}
+
 function obtenerNombreCuadrillaCanonico(o) {
   const candidatos = [o.desunidad, o.nombre_tecnico, o.usuario_legaliza]
     .map((v) => String(v || '').trim())
@@ -56,8 +65,6 @@ function obtenerNombreCuadrillaCanonico(o) {
     };
   }
 
-  // Preferir el nombre con prefijo CE- si existe para conservar el estándar de cuadrilla,
-  // o el primer valor disponible limpio sin duplicar por prefijo CE-
   const conPrefijo = candidatos.find((c) => /^CE\s*[-–—:]?\s*/i.test(c.trim()));
   const elegido = conPrefijo || candidatos[0];
   const etiqueta = normalizarTexto(elegido);
@@ -172,6 +179,7 @@ export default function ModuloSectorizacionFT005({
   );
 
   const [fechaSeleccionada, setFechaSeleccionada] = useState(hoyLocal);
+  const [campoFecha, setCampoFecha] = useState('fecha_cambio_unidad');
   const [registrosFecha, setRegistrosFecha] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [generandoPdf, setGenerandoPdf] = useState(false);
@@ -204,6 +212,7 @@ export default function ModuloSectorizacionFT005({
 
     const inicioDia = `${fechaSeleccionada}T00:00:00.000-05:00`;
     const finDia = `${fechaSeleccionada}T23:59:59.999-05:00`;
+    const columnaFecha = campoFecha === 'fecha_asignacion' ? 'fecha_asignacion' : 'fecha_cambio_unidad';
 
     try {
       const acumulado = [];
@@ -215,10 +224,10 @@ export default function ModuloSectorizacionFT005({
         let query = supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion'
+            'order_id, zona_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad'
           )
-          .gte('fecha_asignacion', inicioDia)
-          .lte('fecha_asignacion', finDia)
+          .gte(columnaFecha, inicioDia)
+          .lte(columnaFecha, finDia)
           .order('order_id', { ascending: true })
           .range(desde, desde + tamPagina - 1);
 
@@ -240,12 +249,13 @@ export default function ModuloSectorizacionFT005({
 
       setRegistrosFecha(acumulado);
     } catch (err) {
-      console.error('Error cargando asignación por fecha para FT-OP-005:', err);
-      setErrorCarga(err.message || 'Error al consultar asignación en Supabase');
+      console.error('Error cargando sectorización por fecha para FT-OP-005:', err);
+      setErrorCarga(err.message || 'Error al consultar órdenes en Supabase');
 
       const respaldoLocal = (ordenes || []).filter((o) => {
-        const fAsig = String(o.fecha_asignacion || '').slice(0, 10);
-        const coincideFecha = fAsig === fechaSeleccionada;
+        const refFecha = o[columnaFecha] || o.fecha_cambio_unidad || o.fecha_asignacion;
+        const fRef = extraerFechaBogotaISO(refFecha);
+        const coincideFecha = fRef === fechaSeleccionada;
         const coincideZona = !zonaId || o.zona_id === zonaId;
         return coincideFecha && coincideZona;
       });
@@ -257,7 +267,7 @@ export default function ModuloSectorizacionFT005({
 
   useEffect(() => {
     cargarAsignacionesPorFecha();
-  }, [zonaActiva?.zona_id, zonaActiva?.id, fechaSeleccionada]);
+  }, [zonaActiva?.zona_id, zonaActiva?.id, fechaSeleccionada, campoFecha]);
 
   const filasSectorizacion = useMemo(() => {
     const mapaCuadrillas = new Map();
@@ -293,6 +303,9 @@ export default function ModuloSectorizacionFT005({
     [filasSectorizacion]
   );
 
+  const etiquetaCriterio =
+    campoFecha === 'fecha_asignacion' ? 'FECHA ASIG.' : 'FECHA REASIG. UNIDAD';
+
   function exportarExcel() {
     const zonaNombre = zonaActiva?.zona_nombre || zonaActiva?.nombre || '';
     const fechaFmt = formatearFechaCorta(fechaSeleccionada);
@@ -309,7 +322,7 @@ export default function ModuloSectorizacionFT005({
         'VERSION: V1'
       ],
       [
-        'FECHA ASIG.:',
+        `${etiquetaCriterio}:`,
         fechaFmt,
         'ZONA:',
         zonaNombre,
@@ -476,10 +489,10 @@ export default function ModuloSectorizacionFT005({
 
           doc.rect(10, 27, 259.9, 8);
           doc.setFontSize(8);
-          doc.text(`FECHA ASIG.: ${fechaFmt}`, 13, 32);
-          doc.text(`ZONA: ${zonaNombre}`, 68, 32, { maxWidth: 72 });
-          doc.text(`CONTRATO: ${contrato}`, 144, 32, { maxWidth: 55 });
-          doc.text(`RESPONSABLE: ${nombreResponsable}`, 202, 32, { maxWidth: 66 });
+          doc.text(`${etiquetaCriterio}: ${fechaFmt}`, 13, 32);
+          doc.text(`ZONA: ${zonaNombre}`, 78, 32, { maxWidth: 66 });
+          doc.text(`CONTRATO: ${contrato}`, 148, 32, { maxWidth: 52 });
+          doc.text(`RESPONSABLE: ${nombreResponsable}`, 203, 32, { maxWidth: 65 });
         }
       });
 
@@ -496,7 +509,7 @@ export default function ModuloSectorizacionFT005({
         <div className="flex flex-wrap items-center gap-4 text-xs">
           <div>
             <label className="block text-slate-400 mb-1 flex items-center gap-1">
-              <Calendar size={13} /> Fecha de Asignación
+              <Calendar size={13} /> Fecha de Control
             </label>
             <input
               type="date"
@@ -504,6 +517,18 @@ export default function ModuloSectorizacionFT005({
               onChange={(e) => setFechaSeleccionada(e.target.value)}
               className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-mono"
             />
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">Criterio de Fecha</label>
+            <select
+              value={campoFecha}
+              onChange={(e) => setCampoFecha(e.target.value)}
+              className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+            >
+              <option value="fecha_cambio_unidad">Reasignación Unidad (fecha_cambio_unidad)</option>
+              <option value="fecha_asignacion">Asignación Original (fecha_asignacion)</option>
+            </select>
           </div>
 
           <div className="text-slate-300">
@@ -560,7 +585,7 @@ export default function ModuloSectorizacionFT005({
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="text-slate-300">
-            <strong className="text-white">Grilla FT-OP-005</strong> — Fecha asignación:{' '}
+            <strong className="text-white">Grilla FT-OP-005</strong> — {etiquetaCriterio}:{' '}
             <span className="font-mono text-blue-400">{formatearFechaCorta(fechaSeleccionada)}</span>{' '}
             • Zona:{' '}
             <span className="font-semibold text-white">
@@ -590,13 +615,13 @@ export default function ModuloSectorizacionFT005({
               {cargando ? (
                 <tr>
                   <td colSpan={4} className="p-6 text-center text-slate-400">
-                    Consultando todas las órdenes asignadas para {formatearFechaCorta(fechaSeleccionada)}...
+                    Consultando órdenes para {formatearFechaCorta(fechaSeleccionada)}...
                   </td>
                 </tr>
               ) : filasSectorizacion.length === 0 ? (
                 <tr>
                   <td colSpan={4} className="p-6 text-center text-slate-400">
-                    No hay órdenes asignadas para la fecha {formatearFechaCorta(fechaSeleccionada)}.
+                    No hay órdenes para la fecha {formatearFechaCorta(fechaSeleccionada)}.
                   </td>
                 </tr>
               ) : (
