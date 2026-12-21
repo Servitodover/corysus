@@ -2,7 +2,7 @@
 import { supabase } from '../lib/supabaseClient';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { CheckCircle2, Clock, Plus, Filter, RotateCcw, Printer } from 'lucide-react';
+import { CheckCircle2, Clock, Plus, Filter, RotateCcw } from 'lucide-react';
 
 function normalizarTexto(txt) {
   return String(txt || '')
@@ -18,23 +18,13 @@ function clasificarGrupoPdf(orden) {
   const desc = normalizarTexto(orden?.actividad_desc);
   const clasif = normalizarTexto(orden?.actividad_clasificada);
 
-  if (folio.includes('RECONEX')) {
-    return 'RECONEXIONES';
-  }
-  if (folio.includes('VISITA')) {
-    return 'VISITAS';
-  }
-  if (folio.includes('SUSPENS') || folio.includes('SEGUIM')) {
-    return 'SUSPENSIONES_SEGUIMIENTOS';
-  }
+  if (folio.includes('RECONEX')) return 'RECONEXIONES';
+  if (folio.includes('VISITA')) return 'VISITAS';
+  if (folio.includes('SUSPENS') || folio.includes('SEGUIM')) return 'SUSPENSIONES_SEGUIMIENTOS';
 
   const respaldo = `${desc} ${clasif}`;
-  if (respaldo.includes('RECONEX')) {
-    return 'RECONEXIONES';
-  }
-  if (respaldo.includes('VISITA')) {
-    return 'VISITAS';
-  }
+  if (respaldo.includes('RECONEX')) return 'RECONEXIONES';
+  if (respaldo.includes('VISITA')) return 'VISITAS';
   return 'SUSPENSIONES_SEGUIMIENTOS';
 }
 
@@ -119,7 +109,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   const [fechaHoraInicio, setFechaHoraInicio] = useState(fechaHoraInicioDefault);
   const [fechaHoraFin, setFechaHoraFin] = useState(fechaHoraFinDefault);
-  const [estadoImpresion, setEstadoImpresion] = useState('NO_IMPRESAS');
 
   const [contratoVigente, setContratoVigente] = useState(null);
   const [ordenesFecha, setOrdenesFecha] = useState([]);
@@ -136,7 +125,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   const [detalleActa, setDetalleActa] = useState([]);
   const [responsable, setResponsable] = useState(usuario?.nombre || '');
   const [generando, setGenerando] = useState(false);
-  const [marcandoImpresas, setMarcandoImpresas] = useState(false);
 
   useEffect(() => {
     if (usuario?.nombre && !responsable) {
@@ -152,7 +140,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   useEffect(() => {
     if (!zonaActiva || !fechaHoraFin) return;
     cargarOrdenesParaSectorizar();
-  }, [zonaActiva, fechaHoraInicio, fechaHoraFin, estadoImpresion]);
+  }, [zonaActiva, fechaHoraInicio, fechaHoraFin]);
 
   async function cargarContratoYActas() {
     const [{ data: contratosZona }, { data: actas }] = await Promise.all([
@@ -193,34 +181,49 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   async function cargarOrdenesParaSectorizar() {
     setCargandoOrdenes(true);
-    const baseInicio = fechaHoraInicio || fechaHoraFin;
-    const inicioVentana = convertirInputBogotaAIso(baseInicio, false);
-    const finVentana = convertirInputBogotaAIso(fechaHoraFin, true);
+    try {
+      const baseInicio = fechaHoraInicio || fechaHoraFin;
+      const inicioVentana = convertirInputBogotaAIso(baseInicio, false);
+      const finVentana = convertirInputBogotaAIso(fechaHoraFin, true);
 
-    let query = supabase
-      .from('ordenes_operativas')
-      .select(
-        'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion, impreso_p005, fecha_impresion_p005, acta_p005_id'
-      )
-      .eq('zona_id', zonaActiva.zona_id)
-      .gte('fecha_asignacion', inicioVentana)
-      .lte('fecha_asignacion', finVentana)
-      .order('desunidad', { ascending: true })
-      .order('order_id', { ascending: true })
-      .limit(5000);
+      const acumulado = [];
+      const tamPagina = 1000;
+      let desde = 0;
+      let seguir = true;
 
-    if (estadoImpresion === 'NO_IMPRESAS') {
-      query = query.eq('impreso_p005', false);
-    } else if (estadoImpresion === 'IMPRESAS') {
-      query = query.eq('impreso_p005', true);
+      while (seguir) {
+        const { data, error } = await supabase
+          .from('ordenes_operativas')
+          .select(
+            'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, nombre_tecnico, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad, acta_p005_id'
+          )
+          .eq('zona_id', zonaActiva.zona_id)
+          .gte('fecha_cambio_unidad', inicioVentana)
+          .lte('fecha_cambio_unidad', finVentana)
+          .order('desunidad', { ascending: true })
+          .order('order_id', { ascending: true })
+          .range(desde, desde + tamPagina - 1);
+
+        if (error) throw error;
+
+        if (data && data.length > 0) {
+          acumulado.push(...data);
+          desde += tamPagina;
+          if (data.length < tamPagina) seguir = false;
+        } else {
+          seguir = false;
+        }
+      }
+
+      setOrdenesFecha(acumulado);
+      setFiltroCuadrilla('TODAS');
+      setFiltroActividad('TODAS');
+      setFiltroEstado('TODOS');
+    } catch {
+      setOrdenesFecha([]);
+    } finally {
+      setCargandoOrdenes(false);
     }
-
-    const { data, error } = await query;
-    setOrdenesFecha(!error ? data || [] : []);
-    setFiltroCuadrilla('TODAS');
-    setFiltroActividad('TODAS');
-    setFiltroEstado('TODOS');
-    setCargandoOrdenes(false);
   }
 
   const opcionesCuadrilla = useMemo(() => {
@@ -249,18 +252,11 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       const cuadrillaNombre = (o.desunidad || 'SIN CUADRILLA').trim();
       const esBolsa = esCuadrillaGeneral(o, zonaActiva, contratoVigente);
 
-      if (!incluirBolsaGeneral && esBolsa) {
-        return false;
-      }
-      if (filtroCuadrilla !== 'TODAS' && cuadrillaNombre !== filtroCuadrilla) {
-        return false;
-      }
-      if (filtroActividad !== 'TODAS' && (o.actividad_folio || '').trim() !== filtroActividad) {
-        return false;
-      }
-      if (filtroEstado !== 'TODOS' && (o.estado_orden || '').trim() !== filtroEstado) {
-        return false;
-      }
+      if (!incluirBolsaGeneral && esBolsa) return false;
+      if (filtroCuadrilla !== 'TODAS' && cuadrillaNombre !== filtroCuadrilla) return false;
+      if (filtroActividad !== 'TODAS' && (o.actividad_folio || '').trim() !== filtroActividad) return false;
+      if (filtroEstado !== 'TODOS' && (o.estado_orden || '').trim() !== filtroEstado) return false;
+
       if (!incluirEjecutadas) {
         const estadoUpper = String(o.estado_orden || '').toUpperCase();
         const yaEjecutada =
@@ -283,7 +279,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     contratoVigente
   ]);
 
-  const ordenesOperativasImprimibles = useMemo(
+  const ordenesOperativasActa = useMemo(
     () => ordenesFiltradas.filter((o) => !esCuadrillaGeneral(o, zonaActiva, contratoVigente)),
     [ordenesFiltradas, zonaActiva, contratoVigente]
   );
@@ -308,56 +304,9 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     }));
   }, [ordenesFiltradas, zonaActiva, contratoVigente]);
 
-  async function marcarOrdenesComoImpresas(listaOrdenes, actaId = null) {
-    const elegibles = listaOrdenes.filter(
-      (o) => !esCuadrillaGeneral(o, zonaActiva, contratoVigente)
-    );
-    const ids = elegibles.map((o) => o.order_id).filter(Boolean);
-    if (ids.length === 0) return;
-
-    const ahoraIso = new Date().toISOString();
-    const chunkSize = 500;
-    for (let i = 0; i < ids.length; i += chunkSize) {
-      const lote = ids.slice(i, i + chunkSize);
-      const payload = {
-        impreso_p005: true,
-        fecha_impresion_p005: ahoraIso
-      };
-      if (actaId) payload.acta_p005_id = actaId;
-
-      const { error } = await supabase
-        .from('ordenes_operativas')
-        .update(payload)
-        .in('order_id', lote);
-
-      if (error) throw error;
-    }
-  }
-
-  async function manejarMarcarVisiblesImpresas() {
-    if (ordenesOperativasImprimibles.length === 0) {
-      alert('No hay Ã³rdenes de cuadrillas operativas pendientes para marcar (las de bolsa general no se marcan).');
-      return;
-    }
-    const ok = window.confirm(
-      `Â¿Marcar ${ordenesOperativasImprimibles.length} orden(es) de cuadrillas operativas como YA IMPRESAS en FT-OP-005?\n(Las Ã³rdenes de la bolsa/empresa general permanecerÃ¡n sin marcar).`
-    );
-    if (!ok) return;
-
-    setMarcandoImpresas(true);
-    try {
-      await marcarOrdenesComoImpresas(ordenesOperativasImprimibles);
-      await cargarOrdenesParaSectorizar();
-    } catch (err) {
-      alert('Error al marcar Ã³rdenes como impresas: ' + err.message);
-    } finally {
-      setMarcandoImpresas(false);
-    }
-  }
-
   async function generarYDescargarP005() {
     if (ordenesFiltradas.length === 0) {
-      alert('No hay Ã³rdenes que coincidan con el filtro seleccionado para generar el acta.');
+      alert('No hay órdenes que coincidan con el filtro seleccionado para generar el acta.');
       return;
     }
 
@@ -371,9 +320,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         fecha_acta: fechaActaStr,
         responsable_entrega: responsable || usuario?.nombre || 'ADMINISTRADOR'
       };
-      if (contratoVigente?.id) {
-        payloadActa.contrato_id = contratoVigente.id;
-      }
+      if (contratoVigente?.id) payloadActa.contrato_id = contratoVigente.id;
 
       const { data: nuevaActa, error: errActa } = await supabase
         .from('actas_p005')
@@ -383,7 +330,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
       if (errActa) throw errActa;
 
-      const detallesInsert = ordenesOperativasImprimibles
+      const detallesInsert = ordenesOperativasActa
         .filter((o) => o.cuadrilla_id)
         .map((o) => ({
           acta_id: nuevaActa.id,
@@ -404,7 +351,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         if (errDet) throw errDet;
       }
 
-      await marcarOrdenesComoImpresas(ordenesOperativasImprimibles, nuevaActa.id);
       await imprimirPdfP005(nuevaActa.consecutivo, fechaActaStr, ordenesFiltradas);
       await cargarOrdenesParaSectorizar();
       await cargarContratoYActas();
@@ -421,7 +367,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     subLista.forEach((o) => {
       const esBolsa = esCuadrillaGeneral(o, zonaActiva, contratoVigente);
       const baseNombre = (o.desunidad || 'SIN CUADRILLA').trim();
-      const key = esBolsa ? `${baseNombre} (RELACIÃ“N SIN ENTREGAR)` : baseNombre;
+      const key = esBolsa ? `${baseNombre} (RELACIÓN SIN ENTREGAR)` : baseNombre;
       if (!porCuadrilla[key]) porCuadrilla[key] = [];
       porCuadrilla[key].push(o.order_id);
     });
@@ -461,18 +407,14 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
-    if (nitEmpresa) {
-      doc.text(`NIT: ${nitEmpresa}`, xEmpresa, 21);
-    }
+    if (nitEmpresa) doc.text(`NIT: ${nitEmpresa}`, xEmpresa, 21);
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
-    doc.text(
-      `SECTORIZACIÓN DE ACTIVIDADES — ${tituloTipo}`,
-      122,
-      13.5,
-      { align: 'center', maxWidth: 78 }
-    );
+    doc.text(`SECTORIZACIÓN DE ACTIVIDADES — ${tituloTipo}`, 122, 13.5, {
+      align: 'center',
+      maxWidth: 78
+    });
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
@@ -501,7 +443,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     doc.setTextColor(0, 0, 0);
     doc.setFontSize(8);
     doc.setFont('helvetica', 'bold');
-    doc.text(`ASIG.: ${textoRango}`, 14, 38, { maxWidth: 96 });
+    doc.text(`REASIG. UNIDAD: ${textoRango}`, 14, 38, { maxWidth: 96 });
     doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 112, 38, { maxWidth: 46 });
     doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 160, 38);
 
@@ -512,11 +454,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       doc.text(`OBJETO: ${contratoVigente.nombre_contrato}`, 14, yActual, { maxWidth: 184 });
       yActual += 5;
     }
-    doc.text(
-      `RESPONSABLE ENTREGA: ${responsable || usuario?.nombre || ''}`,
-      14,
-      yActual
-    );
+    doc.text(`RESPONSABLE ENTREGA: ${responsable || usuario?.nombre || ''}`, 14, yActual);
   }
 
   async function imprimirPdfP005(consecutivo, fechaStr, listaOrdenes) {
@@ -553,9 +491,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
     grupos.forEach((grupo, idx) => {
       const paginaInicioGrupo = idx === 0 ? 1 : doc.getNumberOfPages() + 1;
-      if (idx > 0) {
-        doc.addPage('letter', 'portrait');
-      }
+      if (idx > 0) doc.addPage('letter', 'portrait');
 
       const filasTabla = construirFilasPorCuadrilla(grupo.ordenes);
 
@@ -601,7 +537,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     setActaSeleccionada(acta);
     const { data } = await supabase
       .from('actas_p005_detalle')
-      .select('*, cuadrillas(nombre), ordenes_operativas(contrato, direccion, actividad_folio)')
+      .select('*, cuadrillas(nombre), ordenes_operativas(contrato, direccion, actividad_folio, nombre_tecnico)')
       .eq('acta_id', acta.id)
       .order('order_id');
     setDetalleActa(data || []);
@@ -623,7 +559,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   function resetearFiltrosDia() {
     setFechaHoraInicio(fechaHoraInicioDefault);
     setFechaHoraFin(obtenerAhoraBogotaInput());
-    setEstadoImpresion('NO_IMPRESAS');
     setFiltroCuadrilla('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
@@ -644,17 +579,17 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                   ? `${contratoVigente.numero_contrato} (${contratoVigente.fecha_inicio} a ${contratoVigente.fecha_fin})`
                   : 'Contrato general de zona'}
               </strong>{' '}
-              â€¢ Empresa:{' '}
+              • Empresa:{' '}
               <strong className="text-emerald-400">
                 {contratoVigente?.empresa_nombre || zonaActiva?.empresa_nombre}
               </strong>{' '}
-              â€¢ Grupos en hojas separadas: Reconexiones, Suspensiones y Seguimientos, y Visitas
+              • Filtrado por <strong>fecha_cambio_unidad</strong> (sin tocar fecha_asignacion)
             </p>
           </div>
 
           <div className="flex flex-wrap items-end gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Asig. Inicio (Fecha y Hora)</label>
+              <label className="block text-xs text-slate-400 mb-1">Reasignación Inicio</label>
               <input
                 type="datetime-local"
                 value={fechaHoraInicio}
@@ -663,7 +598,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Asig. Fin (Hasta la Fecha)</label>
+              <label className="block text-xs text-slate-400 mb-1">Reasignación Fin</label>
               <div className="flex items-center gap-1.5">
                 <input
                   type="datetime-local"
@@ -682,18 +617,6 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               </div>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Control ImpresiÃ³n</label>
-              <select
-                value={estadoImpresion}
-                onChange={(e) => setEstadoImpresion(e.target.value)}
-                className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
-              >
-                <option value="NO_IMPRESAS">Solo pendientes de imprimir</option>
-                <option value="TODAS">Todas (incluye ya impresas)</option>
-                <option value="IMPRESAS">Solo ya impresas en P005</option>
-              </select>
-            </div>
-            <div>
               <label className="block text-xs text-slate-400 mb-1">Responsable Entrega</label>
               <input
                 type="text"
@@ -704,25 +627,12 @@ export default function ModuloP005({ zonaActiva, usuario }) {
             </div>
             <button
               type="button"
-              onClick={manejarMarcarVisiblesImpresas}
-              disabled={marcandoImpresas || ordenesOperativasImprimibles.length === 0}
-              className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 text-sm font-medium px-3.5 py-2 rounded-lg cursor-pointer"
-            >
-              <Printer size={15} />
-              {marcandoImpresas
-                ? 'Marcando...'
-                : `Marcar cuadrillas (${ordenesOperativasImprimibles.length})`}
-            </button>
-            <button
-              type="button"
               onClick={generarYDescargarP005}
               disabled={generando || ordenesFiltradas.length === 0}
               className="flex items-center gap-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium px-4 py-2 rounded-lg cursor-pointer"
             >
               <Plus size={16} />{' '}
-              {generando
-                ? 'Generando PDF...'
-                : `Generar PDF (${ordenesFiltradas.length} / marca ${ordenesOperativasImprimibles.length})`}
+              {generando ? 'Generando PDF...' : `Generar PDF (${ordenesFiltradas.length})`}
             </button>
           </div>
         </div>
@@ -813,8 +723,8 @@ export default function ModuloP005({ zonaActiva, usuario }) {
             <span className="inline-flex items-center gap-1.5">
               <Filter size={13} className="text-blue-400" />
               {cargandoOrdenes
-                ? 'Consultando Ã³rdenes asignadas...'
-                : `Seleccionadas: ${ordenesFiltradas.length} (${ordenesOperativasImprimibles.length} cuadrillas a marcar + ${ordenesFiltradas.length - ordenesOperativasImprimibles.length} bolsa general sin marcar)`}
+                ? 'Consultando órdenes por fecha_cambio_unidad...'
+                : `Seleccionadas: ${ordenesFiltradas.length} (${ordenesOperativasActa.length} cuadrillas en acta)`}
             </span>
           </div>
 
@@ -829,8 +739,8 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                       : 'bg-slate-800/90 border-slate-700 text-slate-200'
                   }`}
                 >
-                  <strong>{item.cuadrilla}:</strong> {item.cantidad} Ã³rdenes
-                  {item.esBolsa ? ' (sin marcar)' : ''}
+                  <strong>{item.cuadrilla}:</strong> {item.cantidad} órdenes
+                  {item.esBolsa ? ' (bolsa general)' : ''}
                 </span>
               ))}
             </div>
@@ -843,46 +753,41 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                   <th className="p-2.5">Orden</th>
                   <th className="p-2.5">Contrato</th>
                   <th className="p-2.5">Cuadrilla</th>
+                  <th className="p-2.5">Técnico</th>
                   <th className="p-2.5">Actividad</th>
                   <th className="p-2.5">Estado</th>
-                  <th className="p-2.5">ImpresiÃ³n P005</th>
-                  <th className="p-2.5">Barrio / DirecciÃ³n</th>
+                  <th className="p-2.5">Cambio Unidad</th>
+                  <th className="p-2.5">Barrio / Dirección</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {ordenesFiltradas.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="p-5 text-center text-slate-400">
-                      No hay Ã³rdenes asignadas pendientes con los filtros actuales.
+                    <td colSpan={8} className="p-5 text-center text-slate-400">
+                      No hay órdenes con cambio de unidad en el rango seleccionado.
                     </td>
                   </tr>
                 ) : (
-                  ordenesFiltradas.map((o) => {
-                    const esBolsa = esCuadrillaGeneral(o, zonaActiva, contratoVigente);
-                    return (
-                      <tr key={o.order_id} className="hover:bg-slate-800/40">
-                        <td className="p-2.5 font-mono font-semibold text-blue-400">{o.order_id}</td>
-                        <td className="p-2.5 font-mono">{o.contrato || '-'}</td>
-                        <td className="p-2.5">{o.desunidad || 'SIN CUADRILLA'}</td>
-                        <td className="p-2.5">{o.actividad_folio || '-'}</td>
-                        <td className="p-2.5">
-                          {o.estado_orden || (o.fecha_legalizacion ? 'LEGALIZADA' : 'ASIGNADA')}
-                        </td>
-                        <td className="p-2.5">
-                          {esBolsa ? (
-                            <span className="text-cyan-300 font-semibold">RelaciÃ³n (Sin marcar)</span>
-                          ) : o.impreso_p005 ? (
-                            <span className="text-emerald-400 font-semibold">Ya impresa</span>
-                          ) : (
-                            <span className="text-amber-300 font-semibold">Pendiente</span>
-                          )}
-                        </td>
-                        <td className="p-2.5">
-                          {[o.barrio, o.direccion].filter(Boolean).join(' â€¢ ') || '-'}
-                        </td>
-                      </tr>
-                    );
-                  })
+                  ordenesFiltradas.map((o) => (
+                    <tr key={o.order_id} className="hover:bg-slate-800/40">
+                      <td className="p-2.5 font-mono font-semibold text-blue-400">{o.order_id}</td>
+                      <td className="p-2.5 font-mono">{o.contrato || '-'}</td>
+                      <td className="p-2.5">{o.desunidad || 'SIN CUADRILLA'}</td>
+                      <td className="p-2.5 text-slate-200">{o.nombre_tecnico || '-'}</td>
+                      <td className="p-2.5">{o.actividad_folio || '-'}</td>
+                      <td className="p-2.5">
+                        {o.estado_orden || (o.fecha_legalizacion ? 'LEGALIZADA' : 'ASIGNADA')}
+                      </td>
+                      <td className="p-2.5 whitespace-nowrap text-emerald-300">
+                        {o.fecha_cambio_unidad
+                          ? new Date(o.fecha_cambio_unidad).toLocaleString('es-CO')
+                          : '-'}
+                      </td>
+                      <td className="p-2.5">
+                        {[o.barrio, o.direccion].filter(Boolean).join(' • ') || '-'}
+                      </td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>
@@ -893,7 +798,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           <div className="p-4 border-b border-slate-800 font-semibold text-sm">
-            Actas Generadas (Vigencia Custodia 5 AÃ±os)
+            Actas Generadas (Vigencia Custodia 5 Años)
           </div>
           <div className="divide-y divide-slate-800 max-h-96 overflow-y-auto">
             {actasHistorial.map((a) => (
@@ -909,11 +814,11 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                     FT-OP-005 No. {String(a.consecutivo).padStart(5, '0')}
                   </p>
                   <p className="text-xs text-slate-400">
-                    Fecha: {a.fecha_acta} â€¢ Vence custodia: {a.fecha_vencimiento_custodia}
+                    Fecha: {a.fecha_acta} • Vence custodia: {a.fecha_vencimiento_custodia}
                   </p>
                 </div>
                 <span className="text-xs px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
-                  Ver recepciÃ³n â†’
+                  Ver recepción →
                 </span>
               </div>
             ))}
@@ -923,18 +828,19 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           <div className="p-4 border-b border-slate-800 font-semibold text-sm">
             {actaSeleccionada
-              ? `RecepciÃ³n FÃ­sica â€” Acta No. ${String(actaSeleccionada.consecutivo).padStart(5, '0')}`
-              : 'Selecciona un acta para recibir folios fÃ­sicos'}
+              ? `Recepción Física — Acta No. ${String(actaSeleccionada.consecutivo).padStart(5, '0')}`
+              : 'Selecciona un acta para recibir folios físicos'}
           </div>
           <div className="divide-y divide-slate-800 max-h-96 overflow-y-auto">
             {detalleActa.map((d) => (
               <div key={d.id} className="p-3 flex items-center justify-between text-xs">
                 <div>
                   <p className="font-mono font-bold text-white">
-                    Orden {d.order_id} â€” Contrato {d.ordenes_operativas?.contrato}
+                    Orden {d.order_id} — Contrato {d.ordenes_operativas?.contrato}
                   </p>
                   <p className="text-slate-400">
-                    {d.cuadrillas?.nombre} â€¢ {d.ordenes_operativas?.direccion}
+                    {d.cuadrillas?.nombre} • {d.ordenes_operativas?.nombre_tecnico || 'Sin técnico'} •{' '}
+                    {d.ordenes_operativas?.direccion}
                   </p>
                 </div>
                 <button
@@ -963,4 +869,3 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     </div>
   );
 }
-
