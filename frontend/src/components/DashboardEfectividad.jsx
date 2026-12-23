@@ -55,12 +55,12 @@ function obtenerCausalLimpia(o) {
 function esOrdenAnulada(o) {
   const est = normalizarTexto(o.estado_orden);
   const causal = obtenerCausalLimpia(o);
-  return est === 'ANULADA' || causal.includes('ANULAD');
+  return est.includes('ANULAD') || causal.includes('ANULAD');
 }
 
 function esOrdenCerrada(o) {
+  if (esOrdenAnulada(o)) return false;
   const est = normalizarTexto(o.estado_orden);
-  if (est === 'ANULADA') return false;
   if (est === 'ASIGNADA' || est === 'PENDIENTE') return false;
   return (
     est.includes('CERRAD') ||
@@ -107,7 +107,12 @@ function esOrdenExitosa(o) {
   if (esCausalFalloONoExitosa(causal)) return false;
   if (esCausalExitosa(causal)) return true;
   const est = normalizarTexto(o.estado_orden);
-  return est.includes('CERRAD') || est.includes('EJECUT') || est.includes('LEGAL') || Boolean(o.fecha_legalizacion);
+  return (
+    est.includes('CERRAD') ||
+    est.includes('EJECUT') ||
+    est.includes('LEGAL') ||
+    Boolean(o.fecha_legalizacion)
+  );
 }
 
 function clasificarTipo(o) {
@@ -214,6 +219,11 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
   }, [zonaActiva?.zona_id, zonaActiva?.id]);
 
   const fuenteCompleta = registrosZona.length > 0 ? registrosZona : ordenes;
+
+  const totalAnuladasZona = useMemo(
+    () => fuenteCompleta.filter((o) => esOrdenAnulada(o)).length,
+    [fuenteCompleta]
+  );
 
   const ordenesBaseRango = useMemo(() => {
     return fuenteCompleta.filter((o) => {
@@ -439,7 +449,7 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
 
       const anomalia =
         f.suspensionesEfectivas >= 5 &&
-        f.pctEfectividad < 35 &&
+        pctEfectividad < 35 &&
         (f.noExitosas >= 3 || f.fallos >= 2);
 
       return {
@@ -524,7 +534,7 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
             <p className="text-slate-400">
               {cargando
                 ? 'Consultando todos los registros paginados de la zona...'
-                : `Zona cargada: ${fuenteCompleta.length} órdenes • Filtradas: ${ordenesFiltradas.length} órdenes`}
+                : `Zona cargada: ${fuenteCompleta.length} órdenes • Excluidas: ${totalAnuladasZona} anuladas • Filtradas: ${ordenesFiltradas.length} órdenes`}
             </p>
             {errorCarga && <p className="text-rose-400 mt-1">{errorCarga}</p>}
           </div>

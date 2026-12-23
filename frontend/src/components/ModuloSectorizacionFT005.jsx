@@ -28,6 +28,12 @@ function normalizarTexto(val) {
     .trim();
 }
 
+function esOrdenAnulada(o) {
+  const estado = normalizarTexto(o?.estado_orden);
+  const causal = normalizarTexto(o?.estado_causal);
+  return estado.includes('ANULAD') || causal.includes('ANULAD');
+}
+
 function limpiarPrefijoCuadrilla(nombre) {
   return normalizarTexto(nombre)
     .replace(/^CE\s*[-–—:]?\s*/i, '')
@@ -181,6 +187,7 @@ export default function ModuloSectorizacionFT005({
   const [fechaSeleccionada, setFechaSeleccionada] = useState(hoyLocal);
   const [campoFecha, setCampoFecha] = useState('fecha_cambio_unidad');
   const [registrosFecha, setRegistrosFecha] = useState([]);
+  const [anuladasOmitidas, setAnuladasOmitidas] = useState(0);
   const [cargando, setCargando] = useState(false);
   const [generandoPdf, setGenerandoPdf] = useState(false);
   const [errorCarga, setErrorCarga] = useState('');
@@ -224,7 +231,7 @@ export default function ModuloSectorizacionFT005({
         let query = supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad'
+            'order_id, zona_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad'
           )
           .gte(columnaFecha, inicioDia)
           .lte(columnaFecha, finDia)
@@ -247,18 +254,22 @@ export default function ModuloSectorizacionFT005({
         }
       }
 
-      setRegistrosFecha(acumulado);
+      const activas = acumulado.filter((o) => !esOrdenAnulada(o));
+      setAnuladasOmitidas(acumulado.length - activas.length);
+      setRegistrosFecha(activas);
     } catch (err) {
       console.error('Error cargando sectorización por fecha para FT-OP-005:', err);
       setErrorCarga(err.message || 'Error al consultar órdenes en Supabase');
 
       const respaldoLocal = (ordenes || []).filter((o) => {
+        if (esOrdenAnulada(o)) return false;
         const refFecha = o[columnaFecha] || o.fecha_cambio_unidad || o.fecha_asignacion;
         const fRef = extraerFechaBogotaISO(refFecha);
         const coincideFecha = fRef === fechaSeleccionada;
         const coincideZona = !zonaId || o.zona_id === zonaId;
         return coincideFecha && coincideZona;
       });
+      setAnuladasOmitidas(0);
       setRegistrosFecha(respaldoLocal);
     } finally {
       setCargando(false);
@@ -273,6 +284,7 @@ export default function ModuloSectorizacionFT005({
     const mapaCuadrillas = new Map();
 
     for (const o of registrosFecha) {
+      if (esOrdenAnulada(o)) continue;
       const { clave, etiqueta } = obtenerNombreCuadrillaCanonico(o);
       if (!mapaCuadrillas.has(clave)) {
         mapaCuadrillas.set(clave, {
@@ -593,7 +605,7 @@ export default function ModuloSectorizacionFT005({
             </span>
           </div>
           <div className="text-slate-400 font-mono">
-            {registrosFecha.length} órdenes • {filasSectorizacion.length} cuadrillas
+            {registrosFecha.length} órdenes • {filasSectorizacion.length} cuadrillas • {anuladasOmitidas} anuladas omitidas
           </div>
         </div>
 

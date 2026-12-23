@@ -13,6 +13,12 @@ function normalizarTexto(txt) {
     .replace(/\s+/g, ' ');
 }
 
+function esOrdenAnulada(orden) {
+  const estado = normalizarTexto(orden?.estado_orden);
+  const causal = normalizarTexto(orden?.estado_causal);
+  return estado.includes('ANULAD') || causal.includes('ANULAD');
+}
+
 function clasificarGrupoPdf(orden) {
   const folio = normalizarTexto(orden?.actividad_folio);
   const desc = normalizarTexto(orden?.actividad_desc);
@@ -112,6 +118,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   const [contratoVigente, setContratoVigente] = useState(null);
   const [ordenesFecha, setOrdenesFecha] = useState([]);
+  const [anuladasOmitidas, setAnuladasOmitidas] = useState(0);
   const [cargandoOrdenes, setCargandoOrdenes] = useState(false);
 
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
@@ -195,7 +202,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, nombre_tecnico, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, barrio, direccion, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad, acta_p005_id'
+            'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, nombre_tecnico, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, estado_causal, barrio, direccion, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad, acta_p005_id'
           )
           .eq('zona_id', zonaActiva.zona_id)
           .gte('fecha_cambio_unidad', inicioVentana)
@@ -215,11 +222,14 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         }
       }
 
-      setOrdenesFecha(acumulado);
+      const activas = acumulado.filter((o) => !esOrdenAnulada(o));
+      setAnuladasOmitidas(acumulado.length - activas.length);
+      setOrdenesFecha(activas);
       setFiltroCuadrilla('TODAS');
       setFiltroActividad('TODAS');
       setFiltroEstado('TODOS');
     } catch {
+      setAnuladasOmitidas(0);
       setOrdenesFecha([]);
     } finally {
       setCargandoOrdenes(false);
@@ -249,6 +259,8 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   const ordenesFiltradas = useMemo(() => {
     return ordenesFecha.filter((o) => {
+      if (esOrdenAnulada(o)) return false;
+
       const cuadrillaNombre = (o.desunidad || 'SIN CUADRILLA').trim();
       const esBolsa = esCuadrillaGeneral(o, zonaActiva, contratoVigente);
 
@@ -280,7 +292,10 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   ]);
 
   const ordenesOperativasActa = useMemo(
-    () => ordenesFiltradas.filter((o) => !esCuadrillaGeneral(o, zonaActiva, contratoVigente)),
+    () =>
+      ordenesFiltradas.filter(
+        (o) => !esOrdenAnulada(o) && !esCuadrillaGeneral(o, zonaActiva, contratoVigente)
+      ),
     [ordenesFiltradas, zonaActiva, contratoVigente]
   );
 
@@ -330,8 +345,22 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
       if (errActa) throw errActa;
 
-      const detallesInsert = ordenesOperativasActa
-        .filter((o) => o.cuadrilla_id)
+      const candidatos = ordenesOperativasActa.filter((o) => o.cuadrilla_id);
+      const idsCandidatos = candidatos.map((o) => o.order_id).filter(Boolean);
+
+      let idsYaRegistrados = new Set();
+      if (idsCandidatos.length > 0) {
+        const { data: existentes, error: errExist } = await supabase
+          .from('actas_p005_detalle')
+          .select('order_id')
+          .in('order_id', idsCandidatos.slice(0, 1000));
+        if (!errExist && existentes) {
+          idsYaRegistrados = new Set(existentes.map((r) => r.order_id));
+        }
+      }
+
+      const detallesInsert = candidatos
+        .filter((o) => !idsYaRegistrados.has(o.order_id))
         .map((o) => ({
           acta_id: nuevaActa.id,
           cuadrilla_id: o.cuadrilla_id,
@@ -583,7 +612,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               <strong className="text-emerald-400">
                 {contratoVigente?.empresa_nombre || zonaActiva?.empresa_nombre}
               </strong>{' '}
-              • Filtrado por <strong>fecha_cambio_unidad</strong> (sin tocar fecha_asignacion)
+              • Filtrado por <strong>fecha_cambio_unidad</strong> (excluye anuladas)
             </p>
           </div>
 
@@ -724,7 +753,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               <Filter size={13} className="text-blue-400" />
               {cargandoOrdenes
                 ? 'Consultando órdenes por fecha_cambio_unidad...'
-                : `Seleccionadas: ${ordenesFiltradas.length} (${ordenesOperativasActa.length} cuadrillas en acta)`}
+                : `Seleccionadas: ${ordenesFiltradas.length} (${ordenesOperativasActa.length} cuadrillas en acta) • Omitidas: ${anuladasOmitidas} anuladas`}
             </span>
           </div>
 

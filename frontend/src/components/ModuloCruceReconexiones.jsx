@@ -30,6 +30,12 @@ function normalizarTexto(val) {
     .replace(/\s+/g, ' ');
 }
 
+function esOrdenAnulada(o) {
+  const estado = normalizarTexto(o?.estado_orden);
+  const causal = normalizarTexto(o?.estado_causal);
+  return estado.includes('ANULAD') || causal.includes('ANULAD');
+}
+
 function obtenerTecnico(o) {
   const nom = String(o.nombre_tecnico || '').trim();
   if (nom) return nom;
@@ -98,7 +104,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         let query = supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+            'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
           )
           .order('order_id', { ascending: true })
           .range(desde, desde + tamPagina - 1);
@@ -133,7 +139,17 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     cargarOrdenesZona();
   }, [zonaActiva?.zona_id, zonaActiva?.id]);
 
-  const fuenteDatos = registrosZona.length > 0 ? registrosZona : ordenes;
+  const fuenteBruta = registrosZona.length > 0 ? registrosZona : ordenes;
+
+  const totalAnuladasExcluidas = useMemo(
+    () => fuenteBruta.filter((o) => esOrdenAnulada(o)).length,
+    [fuenteBruta]
+  );
+
+  const fuenteDatos = useMemo(
+    () => fuenteBruta.filter((o) => !esOrdenAnulada(o)),
+    [fuenteBruta]
+  );
 
   const { paresOrigenReconexion, conteoInsumos } = useMemo(() => {
     const origenes = [];
@@ -143,6 +159,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     let totalOtras = 0;
 
     for (const o of fuenteDatos) {
+      if (esOrdenAnulada(o)) continue;
       const tipo = clasificarFolio(o);
       if (tipo === 'SUSPENSION') {
         totalSusp += 1;
@@ -386,7 +403,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             <p className="text-xs text-slate-400">
               {cargando
                 ? 'Consultando órdenes de la zona en Supabase...'
-                : `Mostrando ${filasFiltradas.length} registro(s) • Total consultado: ${conteoInsumos.totalOrdenesProp} órdenes (${conteoInsumos.totalSuspensiones} suspensiones, ${conteoInsumos.totalSeguimientos} seguimientos, ${conteoInsumos.totalReconexiones} reconexiones)`}
+                : `Mostrando ${filasFiltradas.length} registro(s) • Activas: ${conteoInsumos.totalOrdenesProp} (${conteoInsumos.totalSuspensiones} susp., ${conteoInsumos.totalSeguimientos} seg., ${conteoInsumos.totalReconexiones} recon.) • Excluidas: ${totalAnuladasExcluidas} anuladas`}
             </p>
             {errorCarga && <p className="text-xs text-rose-400 mt-1">{errorCarga}</p>}
           </div>

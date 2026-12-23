@@ -233,6 +233,16 @@ export default function App() {
     });
   }
 
+  const totalAnuladasZona = useMemo(
+    () =>
+      ordenes.filter((o) => {
+        const est = String(o.estado_orden || '').toUpperCase();
+        const cau = String(o.estado_causal || '').toUpperCase();
+        return est.includes('ANUL') || cau.includes('ANULAD');
+      }).length,
+    [ordenes]
+  );
+
   const opcionesCuadrilla = useMemo(() => {
     const valores = new Set(
       ordenes.map((o) => (o.desunidad || '').trim()).filter(Boolean)
@@ -623,7 +633,7 @@ export default function App() {
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Filtradas: <strong className="text-slate-200">{ordenesProcesadas.length}</strong> •{' '}
-                  Cargadas: <strong className="text-slate-200">{ordenes.length}</strong> •{' '}
+                  Cargadas: <strong className="text-slate-200">{ordenes.length}</strong> ({totalAnuladasZona} anuladas) •{' '}
                   Total en Supabase: <strong className="text-emerald-400">{totalEnBd}</strong>
                 </p>
               </div>
@@ -941,3 +951,4 @@ export default function App() {
     </div>
   );
 }
+

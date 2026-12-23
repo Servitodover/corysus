@@ -37,6 +37,12 @@ function normalizarTexto(valor) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+function esOrdenAnulada(o) {
+  const estado = normalizarTexto(o?.estado_orden);
+  const causal = normalizarTexto(o?.estado_causal);
+  return estado.includes('ANUL') || causal.includes('ANULAD');
+}
+
 function obtenerValorResponsablePdf(o, criterio) {
   if (criterio === 'NOMBRE_TECNICO') {
     const tec = String(o.nombre_tecnico || '').trim();
@@ -79,8 +85,9 @@ function obtenerEtiquetaActividadFila(o, tipoGrupo) {
 }
 
 function esOrdenCerradaRealizada(o) {
+  if (esOrdenAnulada(o)) return false;
   const estado = normalizarTexto(o.estado_orden);
-  if (!estado || estado.includes('ANUL')) return false;
+  if (!estado) return false;
   return estado.includes('CERRAD') && Boolean(o.fecha_legalizacion);
 }
 
@@ -91,6 +98,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   const [fechaHasta, setFechaHasta] = useState(hoyBogota);
   const [criterioResponsable, setCriterioResponsable] = useState('DESUNIDAD');
   const [ordenesFoliacion, setOrdenesFoliacion] = useState([]);
+  const [anuladasOmitidas, setAnuladasOmitidas] = useState(0);
   const [cargando, setCargando] = useState(false);
 
   const [folioInicialSusp, setFolioInicialSusp] = useState(1);
@@ -119,7 +127,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       while (seguir) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
-          .select('order_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, fecha_legalizacion')
+          .select('order_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_legalizacion')
           .eq('zona_id', zonaActiva.zona_id)
           .not('fecha_legalizacion', 'is', null)
           .gte('fecha_legalizacion', inicioIso)
@@ -157,10 +165,15 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         }
       }
 
-      setOrdenesFoliacion(Array.from(mapaUnicos.values()));
+      const todas = Array.from(mapaUnicos.values());
+      const activas = todas.filter((o) => !esOrdenAnulada(o));
+      setAnuladasOmitidas(todas.length - activas.length);
+      setOrdenesFoliacion(activas);
     } catch (err) {
       console.error('Error cargando órdenes legalizadas para foliación:', err);
-      setOrdenesFoliacion(ordenes || []);
+      const respaldo = (ordenes || []).filter((o) => !esOrdenAnulada(o));
+      setAnuladasOmitidas((ordenes || []).length - respaldo.length);
+      setOrdenesFoliacion(respaldo);
     } finally {
       setCargando(false);
     }
@@ -216,7 +229,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   }, [ordenesFoliacion, fechaDesde, fechaHasta]);
 
   function generarPdfFoliado(tipo, listaOrdenes, folioInicio) {
-    if (!listaOrdenes || listaOrdenes.length === 0) {
+    const limpias = (listaOrdenes || []).filter((o) => !esOrdenAnulada(o));
+    if (limpias.length === 0) {
       alert(`No hay órdenes de ${tipo} cerradas y con fecha_legalizacion en el rango seleccionado.`);
       return;
     }
@@ -245,7 +259,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     const etiquetaColumnaResp = criterioResponsable === 'NOMBRE_TECNICO' ? 'NOMBRE_TECNICO' : 'DESUNIDAD';
 
     const porDia = new Map();
-    listaOrdenes.forEach((o) => {
+    limpias.forEach((o) => {
       if (!porDia.has(o._fechaISO)) porDia.set(o._fechaISO, []);
       porDia.get(o._fechaISO).push(o);
     });
@@ -325,18 +339,16 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   }
 
   function descargarTodosLosArchivos() {
-    if (gruposPorTipo.SUSPENSION.length > 0) {
-      generarPdfFoliado('SUSPENSION', gruposPorTipo.SUSPENSION, folioInicialSusp);
-    }
-    if (gruposPorTipo.SEGUIMIENTO.length > 0) {
-      generarPdfFoliado('SEGUIMIENTO', gruposPorTipo.SEGUIMIENTO, folioInicialSeg);
-    }
-    if (gruposPorTipo.RECONEXION.length > 0) {
-      generarPdfFoliado('RECONEXION', gruposPorTipo.RECONEXION, folioInicialRec);
-    }
-    if (gruposPorTipo.VISITAS.length > 0) {
-      generarPdfFoliado('VISITAS', gruposPorTipo.VISITAS, folioInicialVis);
-    }
+    const cola = [
+      ['SUSPENSION', gruposPorTipo.SUSPENSION, folioInicialSusp],
+      ['SEGUIMIENTO', gruposPorTipo.SEGUIMIENTO, folioInicialSeg],
+      ['RECONEXION', gruposPorTipo.RECONEXION, folioInicialRec],
+      ['VISITAS', gruposPorTipo.VISITAS, folioInicialVis]
+    ].filter(([, lista]) => lista.length > 0);
+
+    cola.forEach(([tipo, lista, folio], idx) => {
+      setTimeout(() => generarPdfFoliado(tipo, lista, folio), idx * 350);
+    });
   }
 
   const totalGeneral =
@@ -430,6 +442,9 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           </span>
           <span>
             A foliarse en rango: <strong className="text-emerald-300">{estadisticas.enRangoCerradas}</strong>
+          </span>
+          <span>
+            Excluidas: <strong className="text-amber-300">{anuladasOmitidas} anuladas</strong>
           </span>
           <span>
             Criterio PDF actual:{' '}
@@ -592,3 +607,4 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     </div>
   );
 }
+

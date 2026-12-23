@@ -22,6 +22,12 @@ function limpiarPrefijoCuadrilla(val) {
     .trim();
 }
 
+function esOrdenAnulada(o) {
+  const est = normalizarTexto(o?.estado_orden);
+  const causal = normalizarTexto(o?.estado_causal);
+  return est.includes('ANULAD') || causal.includes('ANULAD');
+}
+
 function obtenerEtiquetaAgrupacion(o, agruparPor) {
   if (agruparPor === 'NOMBRE_TECNICO') {
     const tec = String(o.nombre_tecnico || '').trim();
@@ -52,16 +58,26 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     setFiltroResponsable('TODOS');
   }, [agruparPor]);
 
+  const totalAnuladas = useMemo(
+    () => ordenes.filter((o) => esOrdenAnulada(o)).length,
+    [ordenes]
+  );
+
+  const ordenesActivas = useMemo(
+    () => ordenes.filter((o) => !esOrdenAnulada(o)),
+    [ordenes]
+  );
+
   const actividades = useMemo(() => {
     const set = new Set(
-      ordenes.map((o) => (o.actividad_folio || '').trim()).filter(Boolean)
+      ordenesActivas.map((o) => (o.actividad_folio || '').trim()).filter(Boolean)
     );
     return ['TODAS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesActivas]);
 
   const opcionesResponsables = useMemo(() => {
     const mapa = new Map();
-    for (const o of ordenes) {
+    for (const o of ordenesActivas) {
       const clave = obtenerClaveAgrupacion(o, agruparPor);
       const etiqueta = obtenerEtiquetaAgrupacion(o, agruparPor);
       if (!mapa.has(clave)) mapa.set(clave, etiqueta);
@@ -70,13 +86,13 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     return Array.from(mapa.entries())
       .map(([clave, etiqueta]) => ({ clave, etiqueta }))
       .sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es'));
-  }, [ordenes, agruparPor]);
+  }, [ordenesActivas, agruparPor]);
 
   const rankingResponsables = useMemo(() => {
-    const tDesde = desde ? new Date(`${desde}T00:00:00`).getTime() : null;
-    const tHasta = hasta ? new Date(`${hasta}T23:59:59.999`).getTime() : null;
+    const tDesde = desde ? new Date(`${desde}T00:00:00-05:00`).getTime() : null;
+    const tHasta = hasta ? new Date(`${hasta}T23:59:59.999-05:00`).getTime() : null;
 
-    const filtradas = ordenes.filter((o) => {
+    const filtradas = ordenesActivas.filter((o) => {
       if (actividadSel !== 'TODAS' && (o.actividad_folio || '').trim() !== actividadSel) {
         return false;
       }
@@ -142,7 +158,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           item.secundarios.size > 0 ? Array.from(item.secundarios).join(', ') : '-'
       }))
       .sort((a, b) => b.recuperado - a.recuperado);
-  }, [ordenes, agruparPor, filtroResponsable, actividadSel, desde, hasta]);
+  }, [ordenesActivas, agruparPor, filtroResponsable, actividadSel, desde, hasta]);
 
   const totales = useMemo(() => {
     return rankingResponsables.reduce(
@@ -176,7 +192,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               Recuperación de Cartera por {etiquetaSingular} — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-slate-400">
-              Pagos + Financiaciones asociadas a las órdenes de la zona
+              Pagos + Financiaciones asociadas a las órdenes de la zona • Excluidas: {totalAnuladas} anuladas
             </p>
           </div>
         </div>
@@ -258,7 +274,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
             <DollarSign size={16} className="text-emerald-400" />
           </div>
           <p className="text-xl font-bold text-emerald-400">{formatoCOP.format(totales.recuperado)}</p>
-          <p className="text-[11px] text-slate-400 mt-1">Sobre {totales.ordenes} órdenes</p>
+          <p className="text-[11px] text-slate-400 mt-1">Sobre {totales.ordenes} órdenes activas</p>
         </div>
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -376,7 +392,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
                   <td className="p-3 text-right font-mono text-emerald-400">
                     {formatoCOP.format(totales.recuperado)}
                   </td>
-                  <td className="p-3 font-mono text-slate-300">100%</td>
+                  <td className="p-3 font-mono text-slate-300">vs máx.</td>
                 </tr>
               </tfoot>
             )}
