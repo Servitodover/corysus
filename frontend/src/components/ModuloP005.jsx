@@ -2,7 +2,7 @@
 import { supabase } from '../lib/supabaseClient';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { CheckCircle2, Clock, Plus, Filter, RotateCcw } from 'lucide-react';
+import { CheckCircle2, Clock, Plus, Filter, RotateCcw, Calendar } from 'lucide-react';
 
 function normalizarTexto(txt) {
   return String(txt || '')
@@ -55,20 +55,19 @@ function esCuadrillaGeneral(orden, zonaActiva, contratoVigente) {
   );
 }
 
-function obtenerAhoraBogotaInput() {
-  const ahora = new Date();
-  const partes = new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'America/Bogota',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).formatToParts(ahora);
+function restarDiasISO(yyyyMmDd, dias) {
+  const d = new Date(`${yyyyMmDd}T12:00:00-05:00`);
+  d.setDate(d.getDate() - dias);
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+}
 
-  const map = Object.fromEntries(partes.map((p) => [p.type, p.value]));
-  return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}`;
+function construirVentana14a14(fechaCorteISO) {
+  const base = fechaCorteISO || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+  const diaAnterior = restarDiasISO(base, 1);
+  return {
+    inicio: `${diaAnterior}T14:00`,
+    fin: `${base}T14:00`
+  };
 }
 
 function convertirInputBogotaAIso(valorInput, esFin = false) {
@@ -102,19 +101,16 @@ async function urlAbase64(url) {
 }
 
 export default function ModuloP005({ zonaActiva, usuario }) {
-  const hoyBogota = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+  const hoyBogota = useMemo(
+    () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' }),
+    []
+  );
 
-  const ayerBogota = useMemo(() => {
-    const d = new Date(`${hoyBogota}T12:00:00-05:00`);
-    d.setDate(d.getDate() - 1);
-    return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
-  }, [hoyBogota]);
+  const ventanaInicial = useMemo(() => construirVentana14a14(hoyBogota), [hoyBogota]);
 
-  const fechaHoraInicioDefault = `${ayerBogota}T00:00`;
-  const fechaHoraFinDefault = obtenerAhoraBogotaInput();
-
-  const [fechaHoraInicio, setFechaHoraInicio] = useState(fechaHoraInicioDefault);
-  const [fechaHoraFin, setFechaHoraFin] = useState(fechaHoraFinDefault);
+  const [fechaCorte, setFechaCorte] = useState(hoyBogota);
+  const [fechaHoraInicio, setFechaHoraInicio] = useState(ventanaInicial.inicio);
+  const [fechaHoraFin, setFechaHoraFin] = useState(ventanaInicial.fin);
 
   const [contratoVigente, setContratoVigente] = useState(null);
   const [ordenesFecha, setOrdenesFecha] = useState([]);
@@ -145,9 +141,17 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   }, [zonaActiva]);
 
   useEffect(() => {
-    if (!zonaActiva || !fechaHoraFin) return;
+    if (!zonaActiva || !fechaHoraInicio || !fechaHoraFin) return;
     cargarOrdenesParaSectorizar();
   }, [zonaActiva, fechaHoraInicio, fechaHoraFin]);
+
+  function aplicarFechaCorte(nuevaFecha) {
+    if (!nuevaFecha) return;
+    setFechaCorte(nuevaFecha);
+    const ventana = construirVentana14a14(nuevaFecha);
+    setFechaHoraInicio(ventana.inicio);
+    setFechaHoraFin(ventana.fin);
+  }
 
   async function cargarContratoYActas() {
     const [{ data: contratosZona }, { data: actas }] = await Promise.all([
@@ -189,8 +193,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   async function cargarOrdenesParaSectorizar() {
     setCargandoOrdenes(true);
     try {
-      const baseInicio = fechaHoraInicio || fechaHoraFin;
-      const inicioVentana = convertirInputBogotaAIso(baseInicio, false);
+      const inicioVentana = convertirInputBogotaAIso(fechaHoraInicio, false);
       const finVentana = convertirInputBogotaAIso(fechaHoraFin, true);
 
       const acumulado = [];
@@ -225,9 +228,24 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       const activas = acumulado.filter((o) => !esOrdenAnulada(o));
       setAnuladasOmitidas(acumulado.length - activas.length);
       setOrdenesFecha(activas);
-      setFiltroCuadrilla('TODAS');
-      setFiltroActividad('TODAS');
-      setFiltroEstado('TODOS');
+      setFiltroCuadrilla((prev) =>
+        prev === 'TODAS' ||
+        activas.some((o) => (o.desunidad || 'SIN CUADRILLA').trim() === prev)
+          ? prev
+          : 'TODAS'
+      );
+      setFiltroActividad((prev) =>
+        prev === 'TODAS' ||
+        activas.some((o) => (o.actividad_folio || '').trim() === prev)
+          ? prev
+          : 'TODAS'
+      );
+      setFiltroEstado((prev) =>
+        prev === 'TODOS' ||
+        activas.some((o) => (o.estado_orden || '').trim() === prev)
+          ? prev
+          : 'TODOS'
+      );
     } catch {
       setAnuladasOmitidas(0);
       setOrdenesFecha([]);
@@ -325,7 +343,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       return;
     }
 
-    const fechaActaStr = (fechaHoraFin || hoyBogota).slice(0, 10);
+    const fechaActaStr = fechaCorte || (fechaHoraFin || hoyBogota).slice(0, 10);
 
     setGenerando(true);
     try {
@@ -586,8 +604,9 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   }
 
   function resetearFiltrosDia() {
-    setFechaHoraInicio(fechaHoraInicioDefault);
-    setFechaHoraFin(obtenerAhoraBogotaInput());
+    const ventana = construirVentana14a14(fechaCorte || hoyBogota);
+    setFechaHoraInicio(ventana.inicio);
+    setFechaHoraFin(ventana.fin);
     setFiltroCuadrilla('TODAS');
     setFiltroActividad('TODAS');
     setFiltroEstado('TODOS');
@@ -612,11 +631,22 @@ export default function ModuloP005({ zonaActiva, usuario }) {
               <strong className="text-emerald-400">
                 {contratoVigente?.empresa_nombre || zonaActiva?.empresa_nombre}
               </strong>{' '}
-              • Filtrado por <strong>fecha_cambio_unidad</strong> (excluye anuladas)
+              • Ventana por defecto: <strong>14:00 día anterior a 14:00 fecha de corte</strong> (excluye anuladas)
             </p>
           </div>
 
           <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
+                <Calendar size={12} /> Fecha de Corte
+              </label>
+              <input
+                type="date"
+                value={fechaCorte}
+                onChange={(e) => aplicarFechaCorte(e.target.value)}
+                className="bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white"
+              />
+            </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Reasignación Inicio</label>
               <input
@@ -637,11 +667,11 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                 />
                 <button
                   type="button"
-                  onClick={() => setFechaHoraFin(obtenerAhoraBogotaInput())}
-                  title="Actualizar fin a la fecha y hora actual"
+                  onClick={() => aplicarFechaCorte(fechaCorte || hoyBogota)}
+                  title="Restablecer ventana 14:00 día anterior a 14:00 de la fecha elegida"
                   className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 px-2.5 py-2 rounded-lg cursor-pointer"
                 >
-                  Ahora
+                  14:00→14:00
                 </button>
               </div>
             </div>
