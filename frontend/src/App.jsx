@@ -10,6 +10,7 @@ import DashboardCartera from './components/DashboardCartera';
 import DashboardEfectividad from './components/DashboardEfectividad';
 import ModuloConfiguracion from './components/ModuloConfiguracion';
 import ModuloCarteraPDF from './components/ModuloCarteraPDF';
+import ModuloInformesActa from './components/ModuloInformesActa';
 import {
   Building2,
   MapPin,
@@ -640,6 +641,9 @@ export default function App() {
         <button onClick={() => setTab('cartera-pdf')} className={tabClass(tab === 'cartera-pdf')}>
           <FileText size={16} /> Cartera PDF CEDENAR
         </button>
+        <button onClick={() => setTab('informes-acta')} className={tabClass(tab === 'informes-acta')}>
+          <BarChart3 size={16} /> Informes de Acta
+        </button>
         {esSuperAdmin && (
           <button onClick={() => setTab('configuracion')} className={tabClass(tab === 'configuracion')}>
             <Settings size={16} /> Configuración
@@ -1100,12 +1104,17 @@ export default function App() {
             }}
           />
         )}
+
         {tab === 'cartera-pdf' && (
           <ModuloCarteraPDF
             zonaActiva={zonaActiva}
             usuario={contexto.usuario}
             onCarteraActualizada={() => cargarDatosZona(zonaActiva.zona_id)}
           />
+        )}
+
+        {tab === 'informes-acta' && (
+          <ModuloInformesActa ordenes={ordenes} zonaActiva={zonaActiva} />
         )}
       </main>
 
