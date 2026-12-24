@@ -1,7 +1,33 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { GitCompare, Search, FileSpreadsheet, CheckCircle2, Clock, RefreshCw } from 'lucide-react';
+import {
+  GitCompare,
+  Search,
+  FileSpreadsheet,
+  CheckCircle2,
+  Clock,
+  RefreshCw,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
+} from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
+
+const COLUMNAS_CRUCE = [
+  { key: 'ciclo', label: 'Ciclo', tipo: 'number', align: 'left' },
+  { key: 'producto', label: 'Producto', tipo: 'number', align: 'left' },
+  { key: 'contrato', label: 'Contrato', tipo: 'number', align: 'left' },
+  { key: 'tipoOrigen', label: 'Tipo', tipo: 'string', align: 'left' },
+  { key: 'ordenOrigen', label: 'Orden Origen', tipo: 'number', align: 'left' },
+  { key: 'valorDeuda', label: 'Valor Deuda', tipo: 'number', align: 'right' },
+  { key: 'saldoMora', label: 'Saldo en Mora', tipo: 'number', align: 'right' },
+  { key: 'tecnicoOrigen', label: 'Técnico Origen', tipo: 'string', align: 'left' },
+  { key: 'fechaOrigen', label: 'Fecha Origen', tipo: 'date', align: 'left' },
+  { key: 'ordenReconexion', label: 'Reconexión', tipo: 'number', align: 'left' },
+  { key: 'tecnicoReconexion', label: 'Técnico Recon.', tipo: 'string', align: 'left' },
+  { key: 'fechaReconexion', label: 'Fecha Recon.', tipo: 'date', align: 'left' },
+  { key: 'diasTranscurridos', label: 'Días', tipo: 'number', align: 'right' }
+];
 
 function obtenerTimestamp(o) {
   const raw =
@@ -95,6 +121,19 @@ function agruparConteos(lista, selectorClave) {
     .sort((a, b) => b.cantidad - a.cantidad || a.estado.localeCompare(b.estado, 'es'));
 }
 
+function valorParaOrden(fila, key) {
+  if (key === 'ordenReconexion') {
+    return fila.tieneReconexion ? fila.ordenReconexion : null;
+  }
+  if (key === 'tecnicoReconexion') {
+    return fila.tieneReconexion ? fila.tecnicoReconexion : '';
+  }
+  if (key === 'fechaReconexion') {
+    return fila.tieneReconexion ? fila.fechaReconexion : null;
+  }
+  return fila[key];
+}
+
 export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [registrosZona, setRegistrosZona] = useState([]);
   const [cargando, setCargando] = useState(false);
@@ -105,6 +144,11 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [filtroTipoOrigen, setFiltroTipoOrigen] = useState('TODOS');
   const [filtroTecnicoOrigen, setFiltroTecnicoOrigen] = useState('TODOS');
   const [estadoReconexion, setEstadoReconexion] = useState('TODOS');
+
+  const [ordenColumna, setOrdenColumna] = useState({
+    key: 'ciclo',
+    dir: 'asc'
+  });
 
   async function cargarOrdenesZona() {
     const zonaId = zonaActiva?.zona_id || zonaActiva?.id;
@@ -306,9 +350,16 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     return ['TODOS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [paresOrigenReconexion]);
 
+  function toggleOrdenColumna(key) {
+    setOrdenColumna((prev) => ({
+      key,
+      dir: prev.key === key && prev.dir === 'asc' ? 'desc' : 'asc'
+    }));
+  }
+
   const filasFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
-    return paresOrigenReconexion.filter((p) => {
+    const filtradas = paresOrigenReconexion.filter((p) => {
       if (filtroCiclo !== 'TODOS' && p.ciclo !== filtroCiclo) return false;
       if (filtroTipoOrigen !== 'TODOS' && p.tipoOrigen !== filtroTipoOrigen) return false;
       if (estadoReconexion === 'CON_RECONEXION' && !p.tieneReconexion) return false;
@@ -334,13 +385,61 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
       return true;
     });
+
+    const colDef =
+      COLUMNAS_CRUCE.find((c) => c.key === ordenColumna.key) || COLUMNAS_CRUCE[0];
+    const factor = ordenColumna.dir === 'asc' ? 1 : -1;
+
+    return [...filtradas].sort((a, b) => {
+      const valA = valorParaOrden(a, colDef.key);
+      const valB = valorParaOrden(b, colDef.key);
+
+      if (colDef.tipo === 'number') {
+        const vacioA = valA === null || valA === undefined || valA === '';
+        const vacioB = valB === null || valB === undefined || valB === '';
+        if (vacioA && vacioB) return 0;
+        if (vacioA) return 1;
+        if (vacioB) return -1;
+
+        const numA = Number(valA);
+        const numB = Number(valB);
+        if (Number.isFinite(numA) && Number.isFinite(numB)) {
+          const cmp = numA - numB;
+          if (cmp !== 0) return cmp * factor;
+        } else {
+          const cmp = String(valA).localeCompare(String(valB), 'es', { numeric: true });
+          if (cmp !== 0) return cmp * factor;
+        }
+        return (Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0)) * factor;
+      }
+
+      if (colDef.tipo === 'date') {
+        const timeA = valA ? new Date(valA).getTime() : null;
+        const timeB = valB ? new Date(valB).getTime() : null;
+        const invA = timeA === null || Number.isNaN(timeA);
+        const invB = timeB === null || Number.isNaN(timeB);
+        if (invA && invB) return 0;
+        if (invA) return 1;
+        if (invB) return -1;
+        const cmp = timeA - timeB;
+        if (cmp !== 0) return cmp * factor;
+        return (Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0)) * factor;
+      }
+
+      const cmp = String(valA || '').localeCompare(String(valB || ''), 'es', {
+        sensitivity: 'base'
+      });
+      if (cmp !== 0) return cmp * factor;
+      return (Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0)) * factor;
+    });
   }, [
     paresOrigenReconexion,
     busqueda,
     filtroCiclo,
     filtroTipoOrigen,
     filtroTecnicoOrigen,
-    estadoReconexion
+    estadoReconexion,
+    ordenColumna
   ]);
 
   const resumenFiltrado = useMemo(() => {
@@ -707,31 +806,49 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
               <tr>
-                <th className="p-3">Ciclo</th>
-                <th className="p-3">Producto</th>
-                <th className="p-3">Contrato</th>
-                <th className="p-3">Tipo</th>
-                <th className="p-3">Orden Origen</th>
-                <th className="p-3 text-right">Valor Deuda</th>
-                <th className="p-3 text-right">Saldo en Mora</th>
-                <th className="p-3">Técnico Origen</th>
-                <th className="p-3">Fecha Origen</th>
-                <th className="p-3">Reconexión</th>
-                <th className="p-3">Técnico Recon.</th>
-                <th className="p-3">Fecha Recon.</th>
-                <th className="p-3 text-right">Días</th>
+                {COLUMNAS_CRUCE.map((col) => {
+                  const activa = ordenColumna.key === col.key;
+                  const esDerecha = col.align === 'right';
+                  return (
+                    <th
+                      key={col.key}
+                      onClick={() => toggleOrdenColumna(col.key)}
+                      title={`Ordenar por ${col.label}`}
+                      className={`p-3 cursor-pointer select-none hover:bg-slate-700/80 hover:text-white transition whitespace-nowrap ${
+                        esDerecha ? 'text-right' : ''
+                      }`}
+                    >
+                      <div
+                        className={`inline-flex items-center gap-1.5 ${
+                          esDerecha ? 'justify-end w-full' : ''
+                        }`}
+                      >
+                        <span>{col.label}</span>
+                        {activa ? (
+                          ordenColumna.dir === 'asc' ? (
+                            <ArrowUp size={13} className="text-blue-400" />
+                          ) : (
+                            <ArrowDown size={13} className="text-blue-400" />
+                          )
+                        ) : (
+                          <ArrowUpDown size={12} className="text-slate-500" />
+                        )}
+                      </div>
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {cargando ? (
                 <tr>
-                  <td colSpan={13} className="p-6 text-center text-slate-400">
+                  <td colSpan={COLUMNAS_CRUCE.length} className="p-6 text-center text-slate-400">
                     Cargando registros desde Supabase...
                   </td>
                 </tr>
               ) : filasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="p-6 text-center text-slate-400">
+                  <td colSpan={COLUMNAS_CRUCE.length} className="p-6 text-center text-slate-400">
                     No hay registros que coincidan con el filtro seleccionado.
                   </td>
                 </tr>
