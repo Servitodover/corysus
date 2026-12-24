@@ -9,6 +9,7 @@ import ModuloCruceReconexiones from './components/ModuloCruceReconexiones';
 import DashboardCartera from './components/DashboardCartera';
 import DashboardEfectividad from './components/DashboardEfectividad';
 import ModuloConfiguracion from './components/ModuloConfiguracion';
+import ModuloCarteraPDF from './components/ModuloCarteraPDF';
 import {
   Building2,
   MapPin,
@@ -34,6 +35,12 @@ import {
 
 const SUPERADMIN_EMAIL = 'edgardogcz@gmail.com';
 
+const formatoCOP = new Intl.NumberFormat('es-CO', {
+  style: 'currency',
+  currency: 'COP',
+  maximumFractionDigits: 0
+});
+
 const COLUMNAS_ORDENES = [
   { key: 'order_id', label: 'Orden', tipo: 'number' },
   { key: 'contrato', label: 'Contrato', tipo: 'number' },
@@ -44,6 +51,8 @@ const COLUMNAS_ORDENES = [
   { key: 'actividad_folio', label: 'Actividad', tipo: 'string' },
   { key: 'estado_orden', label: 'Estado', tipo: 'string' },
   { key: 'estado_causal', label: 'Causalidad', tipo: 'string' },
+  { key: 'valor_deuda', label: 'Valor Deuda', tipo: 'number' },
+  { key: 'saldo_mora', label: 'Saldo en Mora', tipo: 'number' },
   { key: 'fecha_asignacion', label: 'Asignación', tipo: 'date' },
   { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
 ];
@@ -57,6 +66,17 @@ function obtenerTecnicoVisible(o) {
     return `COD. ${String(o.cod_tecnico).trim()}`;
   }
   return '';
+}
+
+function agruparConteosOrdenes(lista, selector) {
+  const mapa = new Map();
+  for (const item of lista) {
+    const clave = String(selector(item) || 'SIN DATO').trim() || 'SIN DATO';
+    mapa.set(clave, (mapa.get(clave) || 0) + 1);
+  }
+  return Array.from(mapa.entries())
+    .map(([etiqueta, cantidad]) => ({ etiqueta, cantidad }))
+    .sort((a, b) => b.cantidad - a.cantidad || a.etiqueta.localeCompare(b.etiqueta, 'es'));
 }
 
 export default function App() {
@@ -412,6 +432,26 @@ export default function App() {
     ordenColumna
   ]);
 
+  const resumenOrdenesFiltradas = useMemo(() => {
+    const pendientesLeg = ordenesProcesadas.filter((o) => !o.fecha_legalizacion).length;
+    const legalizadas = ordenesProcesadas.length - pendientesLeg;
+    const totalDeuda = ordenesProcesadas.reduce((acc, o) => acc + (Number(o.valor_deuda) || 0), 0);
+    const totalMora = ordenesProcesadas.reduce((acc, o) => acc + (Number(o.saldo_mora) || 0), 0);
+
+    return {
+      total: ordenesProcesadas.length,
+      pendientesLeg,
+      legalizadas,
+      totalDeuda,
+      totalMora,
+      porZonaGeo: agruparConteosOrdenes(ordenesProcesadas, (o) => o.zona_geografica),
+      porEstado: agruparConteosOrdenes(ordenesProcesadas, (o) => o.estado_orden),
+      porActividad: agruparConteosOrdenes(ordenesProcesadas, (o) => o.actividad_folio),
+      porCuadrilla: agruparConteosOrdenes(ordenesProcesadas, (o) => o.desunidad),
+      porCausal: agruparConteosOrdenes(ordenesProcesadas, (o) => o.estado_causal)
+    };
+  }, [ordenesProcesadas]);
+
   function exportarOrdenesExcel() {
     const filas = ordenesProcesadas.map((o, idx) => ({
       ITEM: idx + 1,
@@ -425,6 +465,8 @@ export default function App() {
       ACTIVIDAD: o.actividad_folio ?? '',
       ESTADO: o.estado_orden ?? '',
       CAUSALIDAD: o.estado_causal ?? '',
+      VALOR_DEUDA: o.valor_deuda !== null && o.valor_deuda !== undefined ? Number(o.valor_deuda) : '',
+      SALDO_MORA: o.saldo_mora !== null && o.saldo_mora !== undefined ? Number(o.saldo_mora) : '',
       VALOR_PAGO: Number(o.valor_pago) || 0,
       VALOR_FINANCIADO: Number(o.valor_financiado) || 0,
       FECHA_ASIGNACION: o.fecha_asignacion
@@ -594,6 +636,9 @@ export default function App() {
         </button>
         <button onClick={() => setTab('custodia')} className={tabClass(tab === 'custodia')}>
           <PackageCheck size={16} /> Elementos Retirados / Reconexión
+        </button>
+        <button onClick={() => setTab('cartera-pdf')} className={tabClass(tab === 'cartera-pdf')}>
+          <FileText size={16} /> Cartera PDF CEDENAR
         </button>
         {esSuperAdmin && (
           <button onClick={() => setTab('configuracion')} className={tabClass(tab === 'configuracion')}>
@@ -825,20 +870,133 @@ export default function App() {
               </div>
             </div>
 
+            <div className="p-4 bg-slate-950/70 border-b border-slate-800 space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-400">Total órdenes filtradas</span>
+                  <strong className="text-lg font-mono text-white">{resumenOrdenesFiltradas.total}</strong>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-400">Legalizadas</span>
+                  <strong className="text-lg font-mono text-emerald-400">{resumenOrdenesFiltradas.legalizadas}</strong>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-400">Pendientes legalización</span>
+                  <strong className="text-lg font-mono text-amber-400">{resumenOrdenesFiltradas.pendientesLeg}</strong>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-400">Valor Deuda</span>
+                  <strong className="text-base font-mono text-slate-100">
+                    {formatoCOP.format(resumenOrdenesFiltradas.totalDeuda)}
+                  </strong>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-400">Saldo en Mora</span>
+                  <strong className="text-base font-mono text-amber-300">
+                    {formatoCOP.format(resumenOrdenesFiltradas.totalMora)}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+                <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-cyan-300">Zona Geográfica</p>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {resumenOrdenesFiltradas.porZonaGeo.map((item) => (
+                      <span
+                        key={`zg_${item.etiqueta}`}
+                        className="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="text-slate-200">{item.etiqueta}</span>
+                        <strong className="font-mono text-cyan-300">{item.cantidad}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-emerald-300">Estado</p>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {resumenOrdenesFiltradas.porEstado.map((item) => (
+                      <span
+                        key={`est_${item.etiqueta}`}
+                        className="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="text-slate-200">{item.etiqueta}</span>
+                        <strong className="font-mono text-emerald-300">{item.cantidad}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-blue-300">Actividad</p>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {resumenOrdenesFiltradas.porActividad.map((item) => (
+                      <span
+                        key={`act_${item.etiqueta}`}
+                        className="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="text-slate-200">{item.etiqueta}</span>
+                        <strong className="font-mono text-blue-300">{item.cantidad}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-indigo-300">Cuadrilla</p>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {resumenOrdenesFiltradas.porCuadrilla.map((item) => (
+                      <span
+                        key={`cua_${item.etiqueta}`}
+                        className="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="text-slate-200 truncate max-w-[140px]" title={item.etiqueta}>
+                          {item.etiqueta}
+                        </span>
+                        <strong className="font-mono text-indigo-300">{item.cantidad}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase text-amber-300">Causalidad</p>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {resumenOrdenesFiltradas.porCausal.map((item) => (
+                      <span
+                        key={`cau_${item.etiqueta}`}
+                        className="inline-flex items-center gap-1 bg-slate-800 border border-slate-700 rounded px-2 py-0.5 text-[11px]"
+                      >
+                        <span className="text-slate-200 truncate max-w-[140px]" title={item.etiqueta}>
+                          {item.etiqueta}
+                        </span>
+                        <strong className="font-mono text-amber-300">{item.cantidad}</strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div className="overflow-x-auto max-h-[62vh]">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
                   <tr>
                     {COLUMNAS_ORDENES.map((col) => {
                       const activa = ordenColumna.key === col.key;
+                      const esMonto = col.key === 'valor_deuda' || col.key === 'saldo_mora';
                       return (
                         <th
                           key={col.key}
                           onClick={() => toggleOrdenColumna(col.key)}
                           title={`Ordenar por ${col.label}`}
-                          className="p-3 cursor-pointer select-none hover:bg-slate-700/80 hover:text-white transition"
+                          className={`p-3 cursor-pointer select-none hover:bg-slate-700/80 hover:text-white transition ${
+                            esMonto ? 'text-right' : ''
+                          }`}
                         >
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className={`inline-flex items-center gap-1.5 ${esMonto ? 'justify-end w-full' : ''}`}>
                             <span>{col.label}</span>
                             {activa ? (
                               ordenColumna.dir === 'asc' ? (
@@ -868,6 +1026,8 @@ export default function App() {
                   ) : (
                     ordenesProcesadas.map((o) => {
                       const tec = obtenerTecnicoVisible(o);
+                      const tieneDeuda = o.valor_deuda !== null && o.valor_deuda !== undefined && o.valor_deuda !== '';
+                      const tieneMora = o.saldo_mora !== null && o.saldo_mora !== undefined && o.saldo_mora !== '';
                       return (
                         <tr key={o.order_id} className="hover:bg-slate-800/40">
                           <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
@@ -889,6 +1049,12 @@ export default function App() {
                           <td className="p-3">{o.actividad_folio}</td>
                           <td className="p-3">{o.estado_orden}</td>
                           <td className="p-3 text-amber-300">{o.estado_causal || '-'}</td>
+                          <td className="p-3 text-right font-mono text-slate-200 whitespace-nowrap">
+                            {tieneDeuda ? formatoCOP.format(Number(o.valor_deuda) || 0) : '-'}
+                          </td>
+                          <td className="p-3 text-right font-mono text-amber-300 whitespace-nowrap">
+                            {tieneMora ? formatoCOP.format(Number(o.saldo_mora) || 0) : '-'}
+                          </td>
                           <td className="p-3 whitespace-nowrap">
                             {o.fecha_asignacion
                               ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
@@ -934,6 +1100,13 @@ export default function App() {
             }}
           />
         )}
+        {tab === 'cartera-pdf' && (
+          <ModuloCarteraPDF
+            zonaActiva={zonaActiva}
+            usuario={contexto.usuario}
+            onCarteraActualizada={() => cargarDatosZona(zonaActiva.zona_id)}
+          />
+        )}
       </main>
 
       <footer className="bg-slate-900/90 border-t border-slate-800 px-6 py-3.5 text-xs text-slate-400 flex flex-wrap items-center justify-between gap-2">
@@ -951,4 +1124,3 @@ export default function App() {
     </div>
   );
 }
-

@@ -1,0 +1,426 @@
+import { useEffect, useState } from 'react';
+import { supabase } from '../lib/supabaseClient';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { Upload, FileText, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+
+const RE_ACTA = /ACTA DE SUSPENSI[ÓO]N No:\s*(\d+)/i;
+const RE_CONTRATO = /Contrato:\s*(\d+)/i;
+const RE_PRODUCTO = /Producto:\s*\|?\s*(\d+)/i;
+const RE_PERIODO = /Periodo Factura\s*\|?\s*(\d{1,2}\s+\d{4})/i;
+const RE_DEUDA = /Valor deuda:\s*\|?\s*\$?\s*([\d,\.]+)/i;
+const RE_MORA = /Saldo en mora\s*:\s*\|?\s*\$?\s*([\d,\.]+)/i;
+const RE_JUR = /C\.\s*Cobro Juridico\s*:\s*\|?\s*\$?\s*([\d,\.]*)/i;
+const RE_INV = /C\.\s*Investigaci[óo]n\s*:\s*\|?\s*\$?\s*([\d,\.]*)/i;
+const RE_FACT = /Facturas con Deuda\s*:\s*(\d+)/i;
+
+function normalizarTexto(val) {
+  return String(val || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function esSuspensionOSeguimiento(orden) {
+  const txt = `${normalizarTexto(orden?.actividad_folio)} ${normalizarTexto(orden?.actividad_desc)}`;
+  if (txt.includes('RECONEX')) return false;
+  return txt.includes('SUSPEN') || txt.includes('SEGUIM');
+}
+
+function parseCop(raw) {
+  if (!raw) return null;
+  let s = String(raw).replace(/[^\d,\.]/g, '').trim();
+  if (!s) return null;
+  if (s.includes(',') && s.includes('.')) {
+    s = s.replace(/\./g, '').replace(',', '.');
+  } else if (s.includes(',')) {
+    const parts = s.split(',');
+    s = parts[parts.length - 1].length === 3 ? s.replace(/,/g, '') : s.replace(',', '.');
+  } else if (s.includes('.')) {
+    const parts = s.split('.');
+    if (parts.length > 2 || parts[parts.length - 1].length === 3) {
+      s = s.replace(/\./g, '');
+    }
+  }
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+async function calcularSha256(buffer) {
+  const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function extraerRegistrosPdf(file) {
+  const buffer = await file.arrayBuffer();
+  const sha256 = await calcularSha256(buffer.slice(0));
+  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const porOrden = new Map();
+
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const content = await page.getTextContent();
+    const txt = content.items.map((it) => it.str).join(' ');
+
+    const mActa = RE_ACTA.exec(txt);
+    if (!mActa) continue;
+
+    const orderId = Number(mActa[1]);
+    const mDeuda = RE_DEUDA.exec(txt);
+    const mMora = RE_MORA.exec(txt);
+    const mJur = RE_JUR.exec(txt);
+    const mInv = RE_INV.exec(txt);
+    const mFact = RE_FACT.exec(txt);
+    const mCon = RE_CONTRATO.exec(txt);
+    const mPro = RE_PRODUCTO.exec(txt);
+    const mPer = RE_PERIODO.exec(txt);
+
+    porOrden.set(orderId, {
+      order_id: orderId,
+      contrato: mCon ? Number(mCon[1]) : null,
+      producto: mPro ? Number(mPro[1]) : null,
+      periodo_factura: mPer ? mPer[1].trim() : null,
+      valor_deuda: mDeuda ? parseCop(mDeuda[1]) : null,
+      saldo_mora: mMora ? parseCop(mMora[1]) : null,
+      cobro_juridico: mJur ? parseCop(mJur[1]) || 0 : 0,
+      investigacion: mInv ? parseCop(mInv[1]) || 0 : 0,
+      facturas_deuda: mFact ? Number(mFact[1]) : null
+    });
+  }
+
+  return {
+    nombre_archivo: file.name,
+    archivo_sha256: sha256,
+    total_paginas: pdf.numPages,
+    registros: Array.from(porOrden.values())
+  };
+}
+
+export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActualizada }) {
+  const [historial, setHistorial] = useState([]);
+  const [cargandoHistorial, setCargandoHistorial] = useState(false);
+  const [procesando, setProcesando] = useState(false);
+  const [forzarDuplicado, setForzarDuplicado] = useState(false);
+  const [mensaje, setMensaje] = useState('');
+  const [error, setError] = useState('');
+  const [preview, setPreview] = useState(null);
+
+  useEffect(() => {
+    if (zonaActiva?.zona_id) cargarHistorial();
+  }, [zonaActiva?.zona_id]);
+
+  async function cargarHistorial() {
+    setCargandoHistorial(true);
+    const { data } = await supabase
+      .from('importaciones_cartera_pdf')
+      .select('*')
+      .eq('zona_id', zonaActiva.zona_id)
+      .order('creado_en', { ascending: false })
+      .limit(20);
+    setHistorial(data || []);
+    setCargandoHistorial(false);
+  }
+
+  async function onSeleccionarArchivos(e) {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0 || !zonaActiva?.zona_id) return;
+
+    setProcesando(true);
+    setError('');
+    setMensaje('');
+    setPreview(null);
+
+    try {
+      const resultados = [];
+      for (const file of files) {
+        const parsed = await extraerRegistrosPdf(file);
+
+        const { data: existente } = await supabase
+          .from('importaciones_cartera_pdf')
+          .select('id, nombre_archivo, creado_en, ordenes_actualizadas')
+          .eq('zona_id', zonaActiva.zona_id)
+          .eq('archivo_sha256', parsed.archivo_sha256)
+          .maybeSingle();
+
+        resultados.push({
+          ...parsed,
+          yaCargado: Boolean(existente),
+          cargaPrevia: existente || null
+        });
+      }
+      setPreview(resultados);
+    } catch (err) {
+      setError('Error leyendo PDF(s): ' + (err.message || err));
+    } finally {
+      setProcesando(false);
+    }
+  }
+
+  async function confirmarCarga() {
+    if (!preview || preview.length === 0 || !zonaActiva?.zona_id) return;
+    setProcesando(true);
+    setError('');
+    setMensaje('');
+
+    try {
+      let totalActualizadas = 0;
+      let totalNoEncontradas = 0;
+      let archivosOmitidos = 0;
+
+      for (const item of preview) {
+        if (item.yaCargado && !forzarDuplicado) {
+          archivosOmitidos += 1;
+          continue;
+        }
+
+        const ids = item.registros.map((r) => r.order_id);
+        const ordenesZonaMap = new Map();
+
+        for (let i = 0; i < ids.length; i += 500) {
+          const chunk = ids.slice(i, i + 500);
+          const { data: rows, error: errQ } = await supabase
+            .from('ordenes_operativas')
+            .select('order_id, actividad_folio, actividad_desc')
+            .eq('zona_id', zonaActiva.zona_id)
+            .in('order_id', chunk);
+          if (errQ) throw errQ;
+          (rows || []).forEach((r) => ordenesZonaMap.set(Number(r.order_id), r));
+        }
+
+        let actualizadas = 0;
+        let noEncontradas = 0;
+        const detalles = [];
+
+        for (const reg of item.registros) {
+          const ordenBd = ordenesZonaMap.get(reg.order_id);
+          const aplica = ordenBd && esSuspensionOSeguimiento(ordenBd);
+
+          if (aplica) {
+            const { error: errUpd } = await supabase
+              .from('ordenes_operativas')
+              .update({
+                valor_deuda: reg.valor_deuda,
+                saldo_mora: reg.saldo_mora,
+                cobro_juridico: reg.cobro_juridico,
+                investigacion: reg.investigacion,
+                facturas_deuda: reg.facturas_deuda,
+                periodo_factura: reg.periodo_factura,
+                acta_cedenar_origen: item.nombre_archivo,
+                cartera_actualizada_en: new Date().toISOString()
+              })
+              .eq('zona_id', zonaActiva.zona_id)
+              .eq('order_id', reg.order_id);
+            if (errUpd) throw errUpd;
+            actualizadas += 1;
+          } else {
+            noEncontradas += 1;
+          }
+
+          detalles.push({
+            ...reg,
+            zona_id: zonaActiva.zona_id,
+            encontrada_en_ordenes: Boolean(aplica)
+          });
+        }
+
+        const { data: imp, error: errImp } = await supabase
+          .from('importaciones_cartera_pdf')
+          .upsert(
+            {
+              empresa_id: zonaActiva.empresa_id,
+              zona_id: zonaActiva.zona_id,
+              nombre_archivo: item.nombre_archivo,
+              archivo_sha256: item.archivo_sha256,
+              total_paginas: item.total_paginas,
+              ordenes_detectadas: item.registros.length,
+              ordenes_actualizadas: actualizadas,
+              ordenes_no_encontradas: noEncontradas,
+              creado_por: usuario?.nombre || usuario?.email || 'USUARIO'
+            },
+            { onConflict: 'zona_id,archivo_sha256' }
+          )
+          .select()
+          .single();
+
+        if (errImp) throw errImp;
+
+        if (detalles.length > 0 && imp?.id) {
+          for (let i = 0; i < detalles.length; i += 500) {
+            const chunk = detalles.slice(i, i + 500).map((d) => ({ ...d, importacion_id: imp.id }));
+            const { error: errDet } = await supabase
+              .from('cartera_pdf_detalle')
+              .upsert(chunk, { onConflict: 'importacion_id,order_id' });
+            if (errDet) throw errDet;
+          }
+        }
+
+        totalActualizadas += actualizadas;
+        totalNoEncontradas += noEncontradas;
+      }
+
+      setMensaje(
+        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalNoEncontradas} no encontradas/no aplican, ${archivosOmitidos} archivo(s) duplicado(s) omitido(s).`
+      );
+      setPreview(null);
+      await cargarHistorial();
+      if (onCarteraActualizada) onCarteraActualizada();
+    } catch (err) {
+      setError('Error guardando cartera en Supabase: ' + (err.message || err));
+    } finally {
+      setProcesando(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-bold text-base text-white flex items-center gap-2">
+              <FileText size={18} className="text-emerald-400" />
+              Captura de Cartera desde Actas PDF — {zonaActiva?.zona_nombre}
+            </h3>
+            <p className="text-xs text-slate-400 mt-1">
+              Sube uno o varios PDFs de actas de suspensión de CEDENAR. El sistema valida por SHA-256 si el archivo ya fue cargado en esta zona y actualiza solo órdenes de <strong>Suspensión / Seguimiento</strong>.
+            </p>
+          </div>
+
+          <label className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium px-4 py-2 rounded-lg cursor-pointer">
+            <Upload size={16} />
+            {procesando ? 'Procesando...' : 'Seleccionar PDF(s)'}
+            <input
+              type="file"
+              accept=".pdf,application/pdf"
+              multiple
+              disabled={procesando}
+              onChange={onSeleccionarArchivos}
+              className="hidden"
+            />
+          </label>
+        </div>
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={forzarDuplicado}
+            onChange={(e) => setForzarDuplicado(e.target.checked)}
+            className="rounded border-slate-600 bg-slate-800"
+          />
+          Permitir reprocesar si el PDF ya existe en el historial de esta zona
+        </label>
+
+        {error && (
+          <div className="p-3 rounded-lg bg-red-950/60 border border-red-800 text-red-200 text-xs">
+            {error}
+          </div>
+        )}
+        {mensaje && (
+          <div className="p-3 rounded-lg bg-emerald-950/60 border border-emerald-800 text-emerald-200 text-xs flex items-center gap-2">
+            <CheckCircle2 size={16} /> {mensaje}
+          </div>
+        )}
+
+        {preview && (
+          <div className="border border-slate-800 rounded-lg overflow-hidden">
+            <div className="p-3 bg-slate-800/80 flex items-center justify-between">
+              <span className="text-xs font-semibold text-white">
+                Previsualización ({preview.length} archivo(s))
+              </span>
+              <button
+                type="button"
+                onClick={confirmarCarga}
+                disabled={procesando}
+                className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
+              >
+                Confirmar y cargar cartera
+              </button>
+            </div>
+            <div className="divide-y divide-slate-800 text-xs">
+              {preview.map((item) => {
+                const sumaDeuda = item.registros.reduce((acc, r) => acc + (r.valor_deuda || 0), 0);
+                const sumaMora = item.registros.reduce((acc, r) => acc + (r.saldo_mora || 0), 0);
+                return (
+                  <div key={item.archivo_sha256} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-white">{item.nombre_archivo}</p>
+                      <p className="text-slate-400">
+                        {item.total_paginas} págs. • {item.registros.length} órdenes únicas • Deuda:{' '}
+                        <strong className="text-slate-200">${sumaDeuda.toLocaleString('es-CO')}</strong> • Mora:{' '}
+                        <strong className="text-amber-300">${sumaMora.toLocaleString('es-CO')}</strong>
+                      </p>
+                    </div>
+                    {item.yaCargado ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] bg-amber-950/70 border border-amber-700 text-amber-300 px-2.5 py-1 rounded-full">
+                        <AlertTriangle size={12} /> Ya cargado ({item.cargaPrevia?.ordenes_actualizadas || 0} act.)
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] bg-emerald-950/70 border border-emerald-700 text-emerald-300 px-2.5 py-1 rounded-full">
+                        <CheckCircle2 size={12} /> Archivo nuevo
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-800 flex items-center justify-between">
+          <h4 className="font-semibold text-sm">Historial de PDFs cargados — {zonaActiva?.zona_nombre}</h4>
+          <button
+            type="button"
+            onClick={cargarHistorial}
+            className="text-xs inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg cursor-pointer"
+          >
+            <RefreshCw size={13} className={cargandoHistorial ? 'animate-spin' : ''} /> Actualizar
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-800/80 text-slate-300 uppercase">
+              <tr>
+                <th className="p-3">Archivo</th>
+                <th className="p-3">Págs.</th>
+                <th className="p-3">Detectadas</th>
+                <th className="p-3">Actualizadas</th>
+                <th className="p-3">No encontradas</th>
+                <th className="p-3">Usuario</th>
+                <th className="p-3">Fecha</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {historial.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="p-5 text-center text-slate-400">
+                    Aún no se han cargado PDFs de cartera en esta zona.
+                  </td>
+                </tr>
+              ) : (
+                historial.map((h) => (
+                  <tr key={h.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 font-medium text-white">{h.nombre_archivo}</td>
+                    <td className="p-3 font-mono">{h.total_paginas}</td>
+                    <td className="p-3 font-mono">{h.ordenes_detectadas}</td>
+                    <td className="p-3 font-mono text-emerald-400 font-semibold">{h.ordenes_actualizadas}</td>
+                    <td className="p-3 font-mono text-amber-300">{h.ordenes_no_encontradas}</td>
+                    <td className="p-3 text-slate-300">{h.creado_por || '-'}</td>
+                    <td className="p-3 whitespace-nowrap text-slate-400">
+                      {h.creado_en ? new Date(h.creado_en).toLocaleString('es-CO') : '-'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

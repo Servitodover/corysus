@@ -21,6 +21,13 @@ function formatearFecha(valor) {
   return d.toLocaleDateString('es-CO');
 }
 
+function formatearMoneda(valor) {
+  if (valor === null || valor === undefined || valor === '') return '-';
+  const num = Number(valor);
+  if (!Number.isFinite(num)) return '-';
+  return `$${Math.round(num).toLocaleString('es-CO')}`;
+}
+
 function normalizarTexto(val) {
   return String(val || '')
     .trim()
@@ -77,6 +84,17 @@ function clasificarFolio(o) {
   return 'OTRA';
 }
 
+function agruparConteos(lista, selectorClave) {
+  const mapa = new Map();
+  for (const item of lista) {
+    const clave = String(selectorClave(item) || 'SIN ESTADO').trim() || 'SIN ESTADO';
+    mapa.set(clave, (mapa.get(clave) || 0) + 1);
+  }
+  return Array.from(mapa.entries())
+    .map(([estado, cantidad]) => ({ estado, cantidad }))
+    .sort((a, b) => b.cantidad - a.cantidad || a.estado.localeCompare(b.estado, 'es'));
+}
+
 export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [registrosZona, setRegistrosZona] = useState([]);
   const [cargando, setCargando] = useState(false);
@@ -104,7 +122,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         let query = supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+            'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado, valor_deuda, saldo_mora'
           )
           .order('order_id', { ascending: true })
           .range(desde, desde + tamPagina - 1);
@@ -151,7 +169,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     [fuenteBruta]
   );
 
-  const { paresOrigenReconexion, conteoInsumos } = useMemo(() => {
+  const { paresOrigenReconexion, reconexionesFuente, conteoInsumos } = useMemo(() => {
     const origenes = [];
     const reconexiones = [];
     let totalSusp = 0;
@@ -226,7 +244,9 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         direccion: orig.direccion || orig.barrio || '-',
         cuadrillaOrigen: orig.desunidad || '-',
         tecnicoOrigen: obtenerTecnico(orig),
-        estadoOrigen: orig.estado_orden || '-',
+        estadoOrigen: orig.estado_orden || 'SIN ESTADO',
+        valorDeuda: orig.valor_deuda ?? null,
+        saldoMora: orig.saldo_mora ?? null,
         fechaOrigen:
           orig.fecha_legalizacion ||
           orig.fecha_cambio_estado ||
@@ -257,6 +277,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
     return {
       paresOrigenReconexion: pares,
+      reconexionesFuente: reconexiones,
       conteoInsumos: {
         totalOrdenesProp: fuenteDatos.length,
         totalSuspensiones: totalSusp,
@@ -322,15 +343,63 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     estadoReconexion
   ]);
 
-  const metricas = useMemo(() => {
-    const totalAnalizadas = filasFiltradas.length;
-    const conRecon = filasFiltradas.filter((p) => p.tieneReconexion).length;
-    const seguimientosConRecon = filasFiltradas.filter(
-      (p) => p.tipoOrigen === 'SEGUIMIENTO' && p.tieneReconexion
-    ).length;
-    const sinRecon = totalAnalizadas - conRecon;
-    return { totalAnalizadas, conRecon, seguimientosConRecon, sinRecon };
-  }, [filasFiltradas]);
+  const resumenFiltrado = useMemo(() => {
+    const suspensiones = filasFiltradas.filter((p) => p.tipoOrigen === 'SUSPENSION');
+    const seguimientos = filasFiltradas.filter((p) => p.tipoOrigen === 'SEGUIMIENTO');
+    const conRecon = filasFiltradas.filter((p) => p.tieneReconexion);
+    const sinRecon = filasFiltradas.filter((p) => !p.tieneReconexion);
+    const seguimientosConRecon = seguimientos.filter((p) => p.tieneReconexion).length;
+
+    const totalDeuda = filasFiltradas.reduce((acc, p) => acc + (Number(p.valorDeuda) || 0), 0);
+    const totalMora = filasFiltradas.reduce((acc, p) => acc + (Number(p.saldoMora) || 0), 0);
+
+    const q = busqueda.trim().toLowerCase();
+    const reconexionesEnContexto = reconexionesFuente.filter((r) => {
+      if (filtroCiclo !== 'TODOS' && obtenerCiclo(r) !== filtroCiclo) return false;
+      if (filtroTecnicoOrigen !== 'TODOS' && obtenerTecnico(r) !== filtroTecnicoOrigen) return false;
+      if (q) {
+        const match =
+          String(r.ciclo || '').toLowerCase().includes(q) ||
+          String(r.descripcion_ciclo || '').toLowerCase().includes(q) ||
+          String(r.order_id || '').toLowerCase().includes(q) ||
+          String(r.contrato || '').toLowerCase().includes(q) ||
+          String(r.producto || '').toLowerCase().includes(q) ||
+          String(r.nombre_tecnico || '').toLowerCase().includes(q) ||
+          String(r.direccion || '').toLowerCase().includes(q);
+        if (!match) return false;
+      }
+      return true;
+    });
+
+    const ordenesReconUnicasVinculadas = new Set(
+      conRecon.map((p) => p.ordenReconexion).filter((id) => id !== null && id !== undefined)
+    ).size;
+
+    const estadosSuspension = agruparConteos(suspensiones, (p) => p.estadoOrigen);
+    const estadosSeguimiento = agruparConteos(seguimientos, (p) => p.estadoOrigen);
+    const estadosReconexionVinculada = agruparConteos(conRecon, (p) => p.estadoReconexion);
+    const estadosReconexionFuente = agruparConteos(
+      reconexionesEnContexto,
+      (r) => r.estado_orden || 'SIN ESTADO'
+    );
+
+    return {
+      totalAnalizadas: filasFiltradas.length,
+      totalSuspensiones: suspensiones.length,
+      totalSeguimientos: seguimientos.length,
+      conRecon: conRecon.length,
+      sinRecon: sinRecon.length,
+      seguimientosConRecon,
+      ordenesReconUnicasVinculadas,
+      totalReconexionesFuente: reconexionesEnContexto.length,
+      totalDeuda,
+      totalMora,
+      estadosSuspension,
+      estadosSeguimiento,
+      estadosReconexionVinculada,
+      estadosReconexionFuente
+    };
+  }, [filasFiltradas, reconexionesFuente, busqueda, filtroCiclo, filtroTecnicoOrigen]);
 
   function exportarExcel() {
     const datos = filasFiltradas.map((f, i) => ({
@@ -344,6 +413,8 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       PRODUCTO: f.producto ?? '',
       DIRECCION: f.direccion ?? '',
       ORDEN_ORIGEN: f.ordenOrigen ?? '',
+      VALOR_DEUDA: f.valorDeuda !== null && f.valorDeuda !== undefined ? Number(f.valorDeuda) : '',
+      SALDO_MORA: f.saldoMora !== null && f.saldoMora !== undefined ? Number(f.saldoMora) : '',
       TECNICO_ORIGEN: f.tecnicoOrigen ?? '',
       CUADRILLA_ORIGEN: f.cuadrillaOrigen ?? '',
       FECHA_ORIGEN: formatearFecha(f.fechaOrigen),
@@ -371,24 +442,153 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
   return (
     <div className="space-y-6">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Suspensiones + Seguimientos</p>
-          <p className="text-2xl font-bold text-white mt-1">{metricas.totalAnalizadas}</p>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Con Reconexión Vinculada</p>
-          <p className="text-2xl font-bold text-emerald-400 mt-1">{metricas.conRecon}</p>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Seguimientos c/ Reconexión</p>
-          <p className="text-2xl font-bold text-cyan-400 mt-1">
-            {metricas.seguimientosConRecon}
+          <p className="text-xs text-slate-400">Suspensiones (filtradas)</p>
+          <p className="text-2xl font-bold text-blue-400 mt-1">
+            {resumenFiltrado.totalSuspensiones}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Seguimientos: {resumenFiltrado.totalSeguimientos}
           </p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Sin Reconexión Registrada</p>
-          <p className="text-2xl font-bold text-amber-400 mt-1">{metricas.sinRecon}</p>
+          <p className="text-xs text-slate-400">Reconexiones vinculadas</p>
+          <p className="text-2xl font-bold text-emerald-400 mt-1">
+            {resumenFiltrado.ordenesReconUnicasVinculadas}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Cruces c/ recon.: {resumenFiltrado.conRecon} ({resumenFiltrado.seguimientosConRecon} seg.)
+          </p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">Reconexiones en zona/ciclo</p>
+          <p className="text-2xl font-bold text-cyan-400 mt-1">
+            {resumenFiltrado.totalReconexionesFuente}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">Total órdenes RECONEXION</p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">Sin reconexión registrada</p>
+          <p className="text-2xl font-bold text-amber-400 mt-1">{resumenFiltrado.sinRecon}</p>
+          <p className="text-[11px] text-slate-500 mt-1">Sobre {resumenFiltrado.totalAnalizadas} filas</p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">Total filas cruzadas</p>
+          <p className="text-2xl font-bold text-white mt-1">{resumenFiltrado.totalAnalizadas}</p>
+          <p className="text-[11px] text-slate-500 mt-1">Excluye {totalAnuladasExcluidas} anuladas</p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">Valor Deuda (filtrado)</p>
+          <p className="text-xl font-bold text-slate-100 font-mono mt-1">
+            {formatearMoneda(resumenFiltrado.totalDeuda)}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">Suma en filas visibles</p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">Saldo en Mora (filtrado)</p>
+          <p className="text-xl font-bold text-amber-300 font-mono mt-1">
+            {formatearMoneda(resumenFiltrado.totalMora)}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">Suma en filas visibles</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
+              Estados de Suspensiones (y Seguimientos)
+            </h4>
+            <span className="text-[11px] text-slate-400">
+              {resumenFiltrado.totalSuspensiones} susp. • {resumenFiltrado.totalSeguimientos} seg.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {resumenFiltrado.estadosSuspension.length === 0 ? (
+              <span className="text-xs text-slate-500">Sin suspensiones en el filtro.</span>
+            ) : (
+              resumenFiltrado.estadosSuspension.map((item) => (
+                <span
+                  key={`susp_${item.estado}`}
+                  className="inline-flex items-center gap-1.5 text-xs bg-blue-950/50 border border-blue-800/70 text-blue-200 px-2.5 py-1 rounded-lg"
+                >
+                  <span>{item.estado}</span>
+                  <strong className="font-mono text-white">{item.cantidad}</strong>
+                </span>
+              ))
+            )}
+          </div>
+
+          {resumenFiltrado.estadosSeguimiento.length > 0 && (
+            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+              <p className="text-[11px] text-slate-400">Seguimientos por estado:</p>
+              <div className="flex flex-wrap gap-2">
+                {resumenFiltrado.estadosSeguimiento.map((item) => (
+                  <span
+                    key={`seg_${item.estado}`}
+                    className="inline-flex items-center gap-1.5 text-[11px] bg-cyan-950/50 border border-cyan-800/70 text-cyan-200 px-2 py-0.5 rounded-md"
+                  >
+                    <span>{item.estado}</span>
+                    <strong className="font-mono text-white">{item.cantidad}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
+              Estados de Reconexiones
+            </h4>
+            <span className="text-[11px] text-slate-400">
+              {resumenFiltrado.conRecon} vinculadas • {resumenFiltrado.sinRecon} sin recon.
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {resumenFiltrado.estadosReconexionVinculada.length === 0 ? (
+              <span className="text-xs text-slate-500">Sin reconexiones vinculadas en el filtro.</span>
+            ) : (
+              resumenFiltrado.estadosReconexionVinculada.map((item) => (
+                <span
+                  key={`rec_v_${item.estado}`}
+                  className="inline-flex items-center gap-1.5 text-xs bg-emerald-950/50 border border-emerald-800/70 text-emerald-200 px-2.5 py-1 rounded-lg"
+                >
+                  <span>{item.estado}</span>
+                  <strong className="font-mono text-white">{item.cantidad}</strong>
+                </span>
+              ))
+            )}
+            {resumenFiltrado.sinRecon > 0 && estadoReconexion !== 'CON_RECONEXION' && (
+              <span className="inline-flex items-center gap-1.5 text-xs bg-amber-950/50 border border-amber-800/70 text-amber-200 px-2.5 py-1 rounded-lg">
+                <span>Sin reconexión</span>
+                <strong className="font-mono text-white">{resumenFiltrado.sinRecon}</strong>
+              </span>
+            )}
+          </div>
+
+          {resumenFiltrado.estadosReconexionFuente.length > 0 && (
+            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+              <p className="text-[11px] text-slate-400">
+                Universo total de reconexiones (ciclo/búsqueda) por estado:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {resumenFiltrado.estadosReconexionFuente.map((item) => (
+                  <span
+                    key={`rec_f_${item.estado}`}
+                    className="inline-flex items-center gap-1.5 text-[11px] bg-slate-800 border border-slate-700 text-slate-200 px-2 py-0.5 rounded-md"
+                  >
+                    <span>{item.estado}</span>
+                    <strong className="font-mono text-emerald-300">{item.cantidad}</strong>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -512,6 +712,8 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                 <th className="p-3">Contrato</th>
                 <th className="p-3">Tipo</th>
                 <th className="p-3">Orden Origen</th>
+                <th className="p-3 text-right">Valor Deuda</th>
+                <th className="p-3 text-right">Saldo en Mora</th>
                 <th className="p-3">Técnico Origen</th>
                 <th className="p-3">Fecha Origen</th>
                 <th className="p-3">Reconexión</th>
@@ -523,13 +725,13 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             <tbody className="divide-y divide-slate-800">
               {cargando ? (
                 <tr>
-                  <td colSpan={11} className="p-6 text-center text-slate-400">
+                  <td colSpan={13} className="p-6 text-center text-slate-400">
                     Cargando registros desde Supabase...
                   </td>
                 </tr>
               ) : filasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="p-6 text-center text-slate-400">
+                  <td colSpan={13} className="p-6 text-center text-slate-400">
                     No hay registros que coincidan con el filtro seleccionado.
                   </td>
                 </tr>
@@ -562,6 +764,12 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                       title={f.actividadOrigen}
                     >
                       {f.ordenOrigen}
+                    </td>
+                    <td className="p-3 text-right font-mono text-slate-200 whitespace-nowrap">
+                      {formatearMoneda(f.valorDeuda)}
+                    </td>
+                    <td className="p-3 text-right font-mono text-amber-300 whitespace-nowrap">
+                      {formatearMoneda(f.saldoMora)}
                     </td>
                     <td className="p-3">{f.tecnicoOrigen}</td>
                     <td className="p-3 whitespace-nowrap">

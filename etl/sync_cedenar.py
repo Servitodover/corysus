@@ -1,4 +1,11 @@
 import os
+import re
+import sys
+import time
+import socket
+import subprocess
+import winsound
+import tkinter as tk
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -28,6 +35,138 @@ oracledb.defaults.program = "SQLDeveloper"
 BOGOTA_TZ = ZoneInfo("America/Bogota")
 COLS_PROTEGIDAS_P005 = {"order_id", "impreso_p005", "fecha_impresion_p005", "acta_p005_id"}
 
+# ID numérico único (64-bit) para el advisory lock distribuido en PostgreSQL.
+# Si otra máquina o proceso en la misma máquina intenta correr el ETL,
+# Supabase/PostgreSQL rechazará la segunda ejecución sin tocar las tablas.
+ADVISORY_LOCK_KEY = 702202601
+
+
+def extraer_host_puerto_oracle(dsn: str):
+    """Extrae el host/IP y puerto desde ORACLE_DSN (soporta formato host:puerto/servicio o TNS)."""
+    if not dsn:
+        return None, 1521
+
+    # Formato estándar Easy Connect: 10.x.x.x:1521/servicio
+    match_easy = re.search(r"([a-zA-Z0-9\.\-_]+):(\d+)", dsn)
+    if match_easy:
+        return match_easy.group(1), int(match_easy.group(2))
+
+    # Formato TNS completo: (HOST = 10.x.x.x)...(PORT = 1521)
+    match_host = re.search(r"HOST\s*=\s*([^\)\s]+)", dsn, re.IGNORECASE)
+    match_port = re.search(r"PORT\s*=\s*(\d+)", dsn, re.IGNORECASE)
+    if match_host:
+        puerto = int(match_port.group(1)) if match_port else 1521
+        return match_host.group(1), puerto
+
+    return None, 1521
+
+
+def reproducir_alarma_sonora():
+    """Emite una secuencia de tonos de alerta audibles en Windows."""
+    try:
+        for _ in range(3):
+            winsound.Beep(1200, 350)
+            winsound.Beep(850, 350)
+    except Exception:
+        winsound.MessageBeep(winsound.MB_ICONHAND)
+
+
+def mostrar_alerta_visual_grande(titulo: str, detalle: str):
+    """Muestra una ventana emergente grande, roja y siempre visible encima de todo."""
+    try:
+        root = tk.Tk()
+        root.title(titulo)
+        root.configure(bg="#990000")
+        root.attributes("-topmost", True)
+        root.resizable(False, False)
+
+        ancho, alto = 760, 420
+        x = (root.winfo_screenwidth() // 2) - (ancho // 2)
+        y = (root.winfo_screenheight() // 2) - (alto // 2)
+        root.geometry(f"{ancho}x{alto}+{x}+{y}")
+
+        frame = tk.Frame(root, bg="#990000", padx=30, pady=25)
+        frame.pack(expand=True, fill="both")
+
+        lbl_icono = tk.Label(
+            frame,
+            text="⚠️ ALERTA CRÍTICA DE VPN ⚠️",
+            font=("Segoe UI", 24, "bold"),
+            fg="#FFFF00",
+            bg="#990000"
+        )
+        lbl_icono.pack(pady=(0, 15))
+
+        lbl_mensaje = tk.Label(
+            frame,
+            text=detalle,
+            font=("Segoe UI", 16, "bold"),
+            fg="#FFFFFF",
+            bg="#990000",
+            wraplength=680,
+            justify="center"
+        )
+        lbl_mensaje.pack(pady=(0, 25))
+
+        btn_cerrar = tk.Button(
+            frame,
+            text="ENTENDIDO (CERRAR ALERTA)",
+            font=("Segoe UI", 14, "bold"),
+            bg="#FFFFFF",
+            fg="#990000",
+            activebackground="#DDDDDD",
+            padx=20,
+            pady=10,
+            cursor="hand2",
+            command=root.destroy
+        )
+        btn_cerrar.pack()
+
+        root.lift()
+        root.focus_force()
+        root.mainloop()
+    except Exception as e:
+        logging.error(f"No se pudo abrir la ventana visual de alerta: {e}")
+
+
+def verificar_vpn_y_oracle():
+    """Valida que OpenVPN tenga el túnel activo y haya conexión hacia Oracle antes de iniciar."""
+    # 1. Verificar que el proceso motor openvpn.exe esté corriendo (túnel conectado)
+    salida_procesos = subprocess.check_output(
+        'tasklist /FI "IMAGENAME eq openvpn.exe"',
+        shell=True,
+        encoding="cp850",
+        errors="ignore"
+    )
+    if "openvpn.exe" not in salida_procesos.lower():
+        motivo = (
+            "LA VPN (OPENVPN GUI) NO ESTÁ CONECTADA.\n\n"
+            "El túnel VPN está cerrado o desconectado.\n"
+            "Conecta el perfil en OpenVPN GUI para reanudar la sincronización de Cedenar."
+        )
+        logging.error("ABORTADO: OpenVPN (openvpn.exe) no está activo.")
+        reproducir_alarma_sonora()
+        mostrar_alerta_visual_grande("ERROR DE CONEXIÓN VPN - SYNC CEDENAR", motivo)
+        sys.exit(1)
+
+    # 2. Verificar conectividad real TCP hacia el servidor Oracle configurado en ORACLE_DSN
+    dsn = os.getenv("ORACLE_DSN", "")
+    host_oracle, puerto_oracle = extraer_host_puerto_oracle(dsn)
+    if host_oracle:
+        try:
+            with socket.create_connection((host_oracle, puerto_oracle), timeout=5):
+                pass
+        except (socket.timeout, ConnectionRefusedError, OSError):
+            motivo = (
+                f"SIN ACCESO AL SERVIDOR ORACLE ({host_oracle}:{puerto_oracle}).\n\n"
+                "OpenVPN está abierto, pero el túnel no responde o cayó la red.\n"
+                "Verifica la conexión VPN y el acceso a Cedenar."
+            )
+            logging.error(f"ABORTADO: No hay respuesta TCP desde {host_oracle}:{puerto_oracle}.")
+            reproducir_alarma_sonora()
+            mostrar_alerta_visual_grande("FALLO DE TÚNEL ORACLE - SYNC CEDENAR", motivo)
+            sys.exit(1)
+
 
 def get_oracle_conn():
     conn = oracledb.connect(
@@ -54,6 +193,26 @@ def get_pg_conn():
     )
 
 
+def adquirir_advisory_lock(lock_conn) -> bool:
+    """
+    Intenta adquirir un advisory lock exclusivo a nivel de sesión en PostgreSQL.
+    Coordina múltiples máquinas y procesos concurrentes usando Supabase como árbitro.
+    El lock se libera explícitamente al finalizar o automáticamente si la conexión cae.
+    """
+    with lock_conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(%s);", (ADVISORY_LOCK_KEY,))
+        return bool(cur.fetchone()[0])
+
+
+def liberar_advisory_lock(lock_conn):
+    """Libera explícitamente el advisory lock en PostgreSQL."""
+    try:
+        with lock_conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_unlock(%s);", (ADVISORY_LOCK_KEY,))
+    except Exception as e:
+        logging.warning(f"No se pudo liberar explícitamente el advisory lock (se liberará al cerrar sesión): {e}")
+
+
 def query_pg_df(pg_conn, sql: str, params=None) -> pd.DataFrame:
     with pg_conn.cursor() as cur:
         cur.execute(sql, params)
@@ -68,6 +227,13 @@ def limpiar_valor(val):
     if isinstance(val, pd.Timestamp):
         return val.to_pydatetime()
     return val
+
+
+def normalizar_texto_limpio(val):
+    if val is None or pd.isna(val):
+        return None
+    limpio = re.sub(r"\s+", " ", str(val).strip())
+    return limpio or None
 
 
 def auditar_cambios_oracle_vs_pg(pg_conn, df_nuevo: pd.DataFrame):
@@ -142,37 +308,36 @@ def auditar_cambios_oracle_vs_pg(pg_conn, df_nuevo: pd.DataFrame):
         )
 
 
-def sincronizar_cedenar():
+def sincronizar_cedenar(pg_conn):
     ahora_bogota = datetime.now(BOGOTA_TZ)
     hoy = ahora_bogota.date()
     # Mañana (hoy + 1 día) para que '< TO_DATE(:fecha_fin, DD/MM/YYYY)' cubra TODO el día de hoy hasta 23:59:59
     fecha_fin_str = (hoy + timedelta(days=1)).strftime("%d/%m/%Y")
 
-    with get_pg_conn() as pg_conn:
-        zonas_df = query_pg_df(pg_conn, """
-            SELECT
-                z.id::text AS zona_id,
-                z.empresa_id::text AS empresa_id,
-                z.nombre AS zona_nombre,
-                z.operating_zone_id_oracle,
-                MIN(c.fecha_inicio) AS fecha_inicio
-            FROM public.zonas z
-            INNER JOIN public.empresas e ON e.id = z.empresa_id AND e.activa = TRUE
-            INNER JOIN public.contratos c ON c.zona_id = z.id AND c.empresa_id = z.empresa_id AND c.activo = TRUE
-            WHERE z.activa = TRUE
-              AND z.operating_zone_id_oracle IS NOT NULL
-            GROUP BY z.id, z.empresa_id, z.nombre, z.operating_zone_id_oracle
-        """)
+    zonas_df = query_pg_df(pg_conn, """
+        SELECT
+            z.id::text AS zona_id,
+            z.empresa_id::text AS empresa_id,
+            z.nombre AS zona_nombre,
+            z.operating_zone_id_oracle,
+            MIN(c.fecha_inicio) AS fecha_inicio
+        FROM public.zonas z
+        INNER JOIN public.empresas e ON e.id = z.empresa_id AND e.activa = TRUE
+        INNER JOIN public.contratos c ON c.zona_id = z.id AND c.empresa_id = z.empresa_id AND c.activo = TRUE
+        WHERE z.activa = TRUE
+          AND z.operating_zone_id_oracle IS NOT NULL
+        GROUP BY z.id, z.empresa_id, z.nombre, z.operating_zone_id_oracle
+    """)
 
-        cuadrillas_df = query_pg_df(pg_conn, """
-            SELECT
-                id::text AS cuadrilla_id,
-                zona_id::text AS zona_id,
-                operating_unit_id_oracle
-            FROM public.cuadrillas
-            WHERE activa = TRUE
-              AND operating_unit_id_oracle IS NOT NULL
-        """)
+    cuadrillas_df = query_pg_df(pg_conn, """
+        SELECT
+            id::text AS cuadrilla_id,
+            zona_id::text AS zona_id,
+            operating_unit_id_oracle
+        FROM public.cuadrillas
+        WHERE activa = TRUE
+          AND operating_unit_id_oracle IS NOT NULL
+    """)
 
     if zonas_df.empty or cuadrillas_df.empty:
         logging.warning("No hay zonas con contratos activos o cuadrillas activas en Supabase.")
@@ -185,7 +350,7 @@ def sincronizar_cedenar():
         lambda d: pd.to_datetime(d).strftime("%d/%m/%Y")
     )
 
-    with get_oracle_conn() as ora_conn, get_pg_conn() as pg_conn:
+    with get_oracle_conn() as ora_conn:
         for fecha_ini_str, grupo_zonas in zonas_df.groupby("fecha_ini_str"):
             zonas_ids = set(grupo_zonas["zona_id"])
             cuadrillas_grupo = cuadrillas_df[cuadrillas_df["zona_id"].isin(zonas_ids)]
@@ -220,6 +385,11 @@ def sincronizar_cedenar():
 
             df = pd.DataFrame(rows, columns=cols).drop_duplicates(subset=["order_id"], keep="last")
 
+            if "desunidad" in df.columns:
+                df["desunidad"] = df["desunidad"].apply(normalizar_texto_limpio)
+            if "nombre_tecnico" in df.columns:
+                df["nombre_tecnico"] = df["nombre_tecnico"].apply(normalizar_texto_limpio)
+
             df = df.merge(
                 grupo_zonas[["zona_id", "empresa_id", "operating_zone_id_oracle"]],
                 left_on="operating_zone_id",
@@ -242,22 +412,67 @@ def sincronizar_cedenar():
                 for row in df.itertuples(index=False, name=None)
             ]
 
+            cols_actualizables = [c for c in columnas if c not in COLS_PROTEGIDAS_P005]
             update_cols = [
-                f"{c} = EXCLUDED.{c}" for c in columnas if c not in COLS_PROTEGIDAS_P005
+                f"{c} = EXCLUDED.{c}" for c in cols_actualizables
             ] + ["actualizado_en = NOW()"]
+
+            # Solo actualizar si al menos una columna realmente cambió (evita escrituras y WAL innecesarios)
+            condicion_cambio = " OR ".join(
+                f"public.ordenes_operativas.{c} IS DISTINCT FROM EXCLUDED.{c}"
+                for c in cols_actualizables
+            )
 
             insert_sql = f"""
                 INSERT INTO public.ordenes_operativas ({', '.join(columnas)})
                 VALUES %s
-                ON CONFLICT (order_id) DO UPDATE SET {', '.join(update_cols)};
+                ON CONFLICT (order_id) DO UPDATE SET {', '.join(update_cols)}
+                WHERE {condicion_cambio};
             """
 
+            batch_size = 250
             with pg_conn.cursor() as cur:
-                execute_values(cur, insert_sql, valores, page_size=1000)
-            pg_conn.commit()
+                for i in range(0, len(valores), batch_size):
+                    lote = valores[i:i + batch_size]
+                    execute_values(cur, insert_sql, lote, page_size=batch_size)
+                    pg_conn.commit()
+                    if i + batch_size < len(valores):
+                        time.sleep(0.5)
 
-            logging.info(f"Completado: {len(valores)} órdenes cargadas/actualizadas para {list(grupo_zonas['zona_nombre'])}.")
+            logging.info(
+                f"Completado: {len(valores)} órdenes procesadas (lotes de {batch_size}) "
+                f"para {list(grupo_zonas['zona_nombre'])}."
+            )
 
 
 if __name__ == "__main__":
-    sincronizar_cedenar()
+    pg_conn = None
+    lock_adquirido = False
+    try:
+        pg_conn = get_pg_conn()
+        # Transacción explícita para que pg_try_advisory_lock quede ligado a la sesión
+        # y se libere al cerrar o en el bloque finally.
+        pg_conn.autocommit = False
+
+        if not adquirir_advisory_lock(pg_conn):
+            logging.warning(
+                "Ya hay otra sincronización de Cedenar en curso (esta u otra máquina). "
+                "Se omite esta ejecución."
+            )
+            sys.exit(0)
+
+        lock_adquirido = True
+        pg_conn.commit()
+        logging.info(
+            f"Advisory lock ({ADVISORY_LOCK_KEY}) adquirido. "
+            "Iniciando validación y sincronización..."
+        )
+
+        verificar_vpn_y_oracle()
+        sincronizar_cedenar(pg_conn)
+    finally:
+        if pg_conn is not None:
+            if lock_adquirido:
+                liberar_advisory_lock(pg_conn)
+            pg_conn.close()
+

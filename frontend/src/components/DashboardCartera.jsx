@@ -1,5 +1,14 @@
 ﻿import { useEffect, useMemo, useState } from 'react';
-import { Trophy, DollarSign, CreditCard, Layers, UserCheck, Users } from 'lucide-react';
+import {
+  Trophy,
+  DollarSign,
+  CreditCard,
+  Layers,
+  UserCheck,
+  Users,
+  Wallet,
+  Percent
+} from 'lucide-react';
 
 const formatoCOP = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -45,6 +54,19 @@ function obtenerClaveAgrupacion(o, agruparPor) {
   const etiqueta = obtenerEtiquetaAgrupacion(o, agruparPor);
   if (agruparPor === 'NOMBRE_TECNICO') return etiqueta;
   return limpiarPrefijoCuadrilla(etiqueta) || etiqueta;
+}
+
+function calcularPctRecuperacion(recuperado, deuda, mora) {
+  const base = deuda > 0 ? deuda : mora;
+  if (!base || base <= 0) return null;
+  return (recuperado / base) * 100;
+}
+
+function claseSemaforo(pct) {
+  if (pct === null || Number.isNaN(pct)) return 'text-slate-400';
+  if (pct >= 50) return 'text-emerald-400';
+  if (pct >= 20) return 'text-amber-300';
+  return 'text-rose-400';
 }
 
 export default function DashboardCartera({ ordenes = [], zonaActiva }) {
@@ -124,13 +146,22 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           ? Number(o.cartera_recuperada) || 0
           : pago + financiado;
 
+      const deuda = Number(o.valor_deuda) || 0;
+      const mora = Number(o.saldo_mora) || 0;
+      const tieneCartera =
+        (o.valor_deuda !== undefined && o.valor_deuda !== null) ||
+        (o.saldo_mora !== undefined && o.saldo_mora !== null);
+
       if (!porResponsable.has(clave)) {
         porResponsable.set(clave, {
           clave,
           responsable: nombre,
           secundarios: new Set(),
           ordenes: 0,
+          ordenesConCartera: 0,
           ordenesRecuperadas: 0,
+          deuda: 0,
+          mora: 0,
           pagos: 0,
           financiado: 0,
           recuperado: 0
@@ -145,7 +176,10 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         acc.secundarios.add(referenciaSecundaria);
       }
       acc.ordenes += 1;
+      if (tieneCartera) acc.ordenesConCartera += 1;
       if (recuperado > 0) acc.ordenesRecuperadas += 1;
+      acc.deuda += deuda;
+      acc.mora += mora;
       acc.pagos += pago;
       acc.financiado += financiado;
       acc.recuperado += recuperado;
@@ -155,23 +189,40 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       .map((item) => ({
         ...item,
         detalleSecundario:
-          item.secundarios.size > 0 ? Array.from(item.secundarios).join(', ') : '-'
+          item.secundarios.size > 0 ? Array.from(item.secundarios).join(', ') : '-',
+        pctRecuperacion: calcularPctRecuperacion(item.recuperado, item.deuda, item.mora)
       }))
       .sort((a, b) => b.recuperado - a.recuperado);
   }, [ordenesActivas, agruparPor, filtroResponsable, actividadSel, desde, hasta]);
 
   const totales = useMemo(() => {
-    return rankingResponsables.reduce(
-      (acc, item) => {
-        acc.ordenes += item.ordenes;
-        acc.ordenesRecuperadas += item.ordenesRecuperadas;
-        acc.pagos += item.pagos;
-        acc.financiado += item.financiado;
-        acc.recuperado += item.recuperado;
-        return acc;
+    const acc = rankingResponsables.reduce(
+      (sum, item) => {
+        sum.ordenes += item.ordenes;
+        sum.ordenesConCartera += item.ordenesConCartera;
+        sum.ordenesRecuperadas += item.ordenesRecuperadas;
+        sum.deuda += item.deuda;
+        sum.mora += item.mora;
+        sum.pagos += item.pagos;
+        sum.financiado += item.financiado;
+        sum.recuperado += item.recuperado;
+        return sum;
       },
-      { ordenes: 0, ordenesRecuperadas: 0, pagos: 0, financiado: 0, recuperado: 0 }
+      {
+        ordenes: 0,
+        ordenesConCartera: 0,
+        ordenesRecuperadas: 0,
+        deuda: 0,
+        mora: 0,
+        pagos: 0,
+        financiado: 0,
+        recuperado: 0
+      }
     );
+    return {
+      ...acc,
+      pctRecuperacion: calcularPctRecuperacion(acc.recuperado, acc.deuda, acc.mora)
+    };
   }, [rankingResponsables]);
 
   const maxRecuperado = useMemo(() => {
@@ -192,7 +243,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               Recuperación de Cartera por {etiquetaSingular} — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-slate-400">
-              Pagos + Financiaciones asociadas a las órdenes de la zona • Excluidas: {totalAnuladas} anuladas
+              Cartera PDF (deuda / mora) vs. Pagos + Financiaciones • Con cartera: {totales.ordenesConCartera}/{totales.ordenes} • Excluidas: {totalAnuladas} anuladas
             </p>
           </div>
         </div>
@@ -267,14 +318,64 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>Valor Deuda (Cartera)</span>
+            <Wallet size={16} className="text-amber-400" />
+          </div>
+          <p className="text-lg font-bold text-amber-300 font-mono">
+            {formatoCOP.format(totales.deuda)}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            Mora: {formatoCOP.format(totales.mora)}
+          </p>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>% Recuperación</span>
+            <Percent size={16} className="text-cyan-400" />
+          </div>
+          <p className={`text-xl font-bold font-mono ${claseSemaforo(totales.pctRecuperacion)}`}>
+            {totales.pctRecuperacion !== null
+              ? `${totales.pctRecuperacion.toFixed(1)}%`
+              : 'N/D'}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1">Recuperado / Cartera</p>
+        </div>
+
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
             <span>Total Cartera Recuperada</span>
             <DollarSign size={16} className="text-emerald-400" />
           </div>
-          <p className="text-xl font-bold text-emerald-400">{formatoCOP.format(totales.recuperado)}</p>
-          <p className="text-[11px] text-slate-400 mt-1">Sobre {totales.ordenes} órdenes activas</p>
+          <p className="text-xl font-bold text-emerald-400 font-mono">
+            {formatoCOP.format(totales.recuperado)}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1">Sobre {totales.ordenes} órdenes</p>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>Recuperado por Pagos</span>
+            <CreditCard size={16} className="text-blue-400" />
+          </div>
+          <p className="text-xl font-bold text-blue-400 font-mono">
+            {formatoCOP.format(totales.pagos)}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1">Recaudos registrados</p>
+        </div>
+
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
+            <span>Recuperado por Financiación</span>
+            <Layers size={16} className="text-purple-400" />
+          </div>
+          <p className="text-xl font-bold text-purple-400 font-mono">
+            {formatoCOP.format(totales.financiado)}
+          </p>
+          <p className="text-[11px] text-slate-400 mt-1">Acuerdos / diferidos</p>
         </div>
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -285,29 +386,9 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           <p className="text-sm font-bold text-white truncate">
             {lider ? lider.responsable : 'Sin datos'}
           </p>
-          <p className="text-xs text-amber-400 font-semibold mt-1">
+          <p className="text-xs text-amber-400 font-semibold font-mono mt-1">
             {lider ? formatoCOP.format(lider.recuperado) : '$ 0'}
           </p>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-            <span>Recuperado por Pagos</span>
-            <CreditCard size={16} className="text-blue-400" />
-          </div>
-          <p className="text-xl font-bold text-blue-400">{formatoCOP.format(totales.pagos)}</p>
-          <p className="text-[11px] text-slate-400 mt-1">Recaudos registrados</p>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-            <span>Recuperado por Financiación</span>
-            <Layers size={16} className="text-purple-400" />
-          </div>
-          <p className="text-xl font-bold text-purple-400">
-            {formatoCOP.format(totales.financiado)}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-1">Acuerdos / diferidos</p>
         </div>
       </div>
 
@@ -323,17 +404,19 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
                 <th className="p-3">{etiquetaSingular}</th>
                 <th className="p-3">{esTecnico ? 'Desunidad Asociada' : 'Técnico(s)'}</th>
                 <th className="p-3 text-right">Órdenes</th>
-                <th className="p-3 text-right">Con Recup.</th>
+                <th className="p-3 text-right">Valor Deuda</th>
+                <th className="p-3 text-right">Saldo en Mora</th>
                 <th className="p-3 text-right">Pagos</th>
                 <th className="p-3 text-right">Financiación</th>
                 <th className="p-3 text-right">Total Recuperado</th>
-                <th className="p-3 w-44">Participación</th>
+                <th className="p-3 text-right">% Recup.</th>
+                <th className="p-3 w-36">Participación</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
               {rankingResponsables.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-6 text-center text-slate-400">
+                  <td colSpan={11} className="p-6 text-center text-slate-400">
                     No hay registros de cartera para los filtros seleccionados.
                   </td>
                 </tr>
@@ -346,21 +429,39 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
                       <td className="p-3 font-semibold text-white whitespace-nowrap">
                         {fila.responsable}
                       </td>
-                      <td className="p-3 text-slate-400 max-w-xs truncate" title={fila.detalleSecundario}>
+                      <td
+                        className="p-3 text-slate-400 max-w-xs truncate"
+                        title={fila.detalleSecundario}
+                      >
                         {fila.detalleSecundario}
                       </td>
-                      <td className="p-3 text-right font-mono">{fila.ordenes}</td>
-                      <td className="p-3 text-right font-mono text-slate-300">
-                        {fila.ordenesRecuperadas}
+                      <td className="p-3 text-right font-mono">
+                        {fila.ordenes}
+                        <span className="block text-[10px] text-slate-500">
+                          {fila.ordenesRecuperadas} rec.
+                        </span>
                       </td>
-                      <td className="p-3 text-right font-mono text-blue-300">
+                      <td className="p-3 text-right font-mono text-slate-200 whitespace-nowrap">
+                        {formatoCOP.format(fila.deuda)}
+                      </td>
+                      <td className="p-3 text-right font-mono text-amber-300 whitespace-nowrap">
+                        {formatoCOP.format(fila.mora)}
+                      </td>
+                      <td className="p-3 text-right font-mono text-blue-300 whitespace-nowrap">
                         {formatoCOP.format(fila.pagos)}
                       </td>
-                      <td className="p-3 text-right font-mono text-purple-300">
+                      <td className="p-3 text-right font-mono text-purple-300 whitespace-nowrap">
                         {formatoCOP.format(fila.financiado)}
                       </td>
-                      <td className="p-3 text-right font-mono font-bold text-emerald-400">
+                      <td className="p-3 text-right font-mono font-bold text-emerald-400 whitespace-nowrap">
                         {formatoCOP.format(fila.recuperado)}
+                      </td>
+                      <td
+                        className={`p-3 text-right font-mono font-bold whitespace-nowrap ${claseSemaforo(fila.pctRecuperacion)}`}
+                      >
+                        {fila.pctRecuperacion !== null
+                          ? `${fila.pctRecuperacion.toFixed(1)}%`
+                          : 'N/D'}
                       </td>
                       <td className="p-3">
                         <div className="w-full bg-slate-800 rounded-full h-2.5 overflow-hidden">
@@ -378,10 +479,15 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
             {rankingResponsables.length > 0 && (
               <tfoot className="bg-slate-800/70 font-bold text-xs text-white">
                 <tr>
-                  <td className="p-3" colSpan={3}>TOTAL GENERAL</td>
+                  <td className="p-3" colSpan={3}>
+                    TOTAL GENERAL
+                  </td>
                   <td className="p-3 text-right font-mono">{totales.ordenes}</td>
-                  <td className="p-3 text-right font-mono text-slate-300">
-                    {totales.ordenesRecuperadas}
+                  <td className="p-3 text-right font-mono text-slate-200">
+                    {formatoCOP.format(totales.deuda)}
+                  </td>
+                  <td className="p-3 text-right font-mono text-amber-300">
+                    {formatoCOP.format(totales.mora)}
                   </td>
                   <td className="p-3 text-right font-mono text-blue-300">
                     {formatoCOP.format(totales.pagos)}
@@ -391,6 +497,13 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
                   </td>
                   <td className="p-3 text-right font-mono text-emerald-400">
                     {formatoCOP.format(totales.recuperado)}
+                  </td>
+                  <td
+                    className={`p-3 text-right font-mono ${claseSemaforo(totales.pctRecuperacion)}`}
+                  >
+                    {totales.pctRecuperacion !== null
+                      ? `${totales.pctRecuperacion.toFixed(1)}%`
+                      : 'N/D'}
                   </td>
                   <td className="p-3 font-mono text-slate-300">vs máx.</td>
                 </tr>
@@ -402,3 +515,4 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     </div>
   );
 }
+
