@@ -2,7 +2,16 @@
 import { supabase } from '../lib/supabaseClient';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { FileDown, Layers, Calendar, Hash, CheckCircle2, AlertCircle, RefreshCw, UserCheck } from 'lucide-react';
+import {
+  FileDown,
+  Layers,
+  Calendar,
+  Hash,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  UserCheck
+} from 'lucide-react';
 
 const MESES_ES = [
   'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
@@ -68,8 +77,7 @@ function clasificarActividad(o) {
     return 'RECONEXION';
   }
   if (
-    desc.includes('SEGUIMIENTO') ||
-    folio.includes('SEGUIMIENTO') ||
+    combinado.includes('SEGUIM') ||
     folio === 'SUSPENSION' ||
     folio.includes('SUSPEN') ||
     desc.includes('SUSPEN')
@@ -82,11 +90,8 @@ function clasificarActividad(o) {
 function obtenerEtiquetaActividadFila(o, tipoGrupo) {
   if (tipoGrupo === 'VISITAS') return 'VISITAS RECUPERACION CARTERA';
   if (tipoGrupo === 'RECONEXION') return 'RECONEXION';
-  if (tipoGrupo === 'SUSPENSION') {
-    const raw = String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
-    return raw || 'SUSPENSION';
-  }
-  return String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
+  const raw = String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
+  return raw || 'SUSPENSION';
 }
 
 function esOrdenCerradaRealizada(o) {
@@ -131,7 +136,9 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       while (seguir) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
-          .select('order_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_legalizacion')
+          .select(
+            'order_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_legalizacion'
+          )
           .eq('zona_id', zonaActiva.zona_id)
           .not('fecha_legalizacion', 'is', null)
           .gte('fecha_legalizacion', inicioIso)
@@ -253,7 +260,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
     const config = titulosMap[tipo];
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'letter' });
-    const etiquetaColumnaResp = criterioResponsable === 'NOMBRE_TECNICO' ? 'NOMBRE_TECNICO' : 'DESUNIDAD';
+    const etiquetaColumnaResp =
+      criterioResponsable === 'NOMBRE_TECNICO' ? 'NOMBRE_TECNICO' : 'DESUNIDAD';
 
     const porDia = new Map();
     limpias.forEach((o) => {
