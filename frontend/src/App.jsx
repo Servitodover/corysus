@@ -58,6 +58,27 @@ const COLUMNAS_ORDENES = [
   { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
 ];
 
+function normalizarTexto(val) {
+  return String(val || '')
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function esOrdenSuspension(o) {
+  const est = normalizarTexto(o?.estado_orden);
+  const cau = normalizarTexto(o?.estado_causal);
+  if (est.includes('ANUL') || cau.includes('ANULAD')) return false;
+
+  const folio = normalizarTexto(o?.actividad_folio);
+  const desc = normalizarTexto(o?.actividad_desc);
+  const combinado = `${folio} ${desc}`;
+
+  if (combinado.includes('RECONEX')) return false;
+  return combinado.includes('SUSPEN') || combinado.includes('SEGUIM');
+}
+
 function obtenerTecnicoVisible(o) {
   const nom = String(o?.nombre_tecnico || '').trim();
   if (nom) return nom;
@@ -453,30 +474,56 @@ export default function App() {
     };
   }, [ordenesProcesadas]);
 
+  // Mapa de pagos asociados al producto de órdenes de suspensión/seguimiento
+  const pagoPorProductoSuspension = useMemo(() => {
+    const mapa = new Map();
+    for (const o of ordenes) {
+      if (!esOrdenSuspension(o)) continue;
+      const prod = o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
+      if (!prod) continue;
+      const pago = Number(o.valor_pago) || 0;
+      const fin = Number(o.valor_financiado) || 0;
+      const monto = pago > 0 ? pago : fin;
+      if (monto > 0) {
+        mapa.set(prod, Math.max(mapa.get(prod) || 0, monto));
+      }
+    }
+    return mapa;
+  }, [ordenes]);
+
   function exportarOrdenesExcel() {
-    const filas = ordenesProcesadas.map((o, idx) => ({
-      ITEM: idx + 1,
-      ORDEN: o.order_id ?? '',
-      CONTRATO: o.contrato ?? '',
-      DIRECCION: o.direccion ?? '',
-      BARRIO: o.barrio ?? '',
-      ZONA_GEOGRAFICA: o.zona_geografica ?? '',
-      CUADRILLA: o.desunidad ?? '',
-      TECNICO: obtenerTecnicoVisible(o),
-      ACTIVIDAD: o.actividad_folio ?? '',
-      ESTADO: o.estado_orden ?? '',
-      CAUSALIDAD: o.estado_causal ?? '',
-      VALOR_DEUDA: o.valor_deuda !== null && o.valor_deuda !== undefined ? Number(o.valor_deuda) : '',
-      SALDO_MORA: o.saldo_mora !== null && o.saldo_mora !== undefined ? Number(o.saldo_mora) : '',
-      VALOR_PAGO: Number(o.valor_pago) || 0,
-      VALOR_FINANCIADO: Number(o.valor_financiado) || 0,
-      FECHA_ASIGNACION: o.fecha_asignacion
-        ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
-        : '',
-      FECHA_LEGALIZACION: o.fecha_legalizacion
-        ? new Date(o.fecha_legalizacion).toLocaleDateString('es-CO')
-        : 'Pendiente'
-    }));
+    const filas = ordenesProcesadas.map((o, idx) => {
+      const esSusp = esOrdenSuspension(o);
+      const prod = o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
+      const pagoDirecto = Number(o.valor_pago) || 0;
+      const pagoRelacionadoSusp = esSusp
+        ? (pagoDirecto > 0 ? pagoDirecto : (prod ? pagoPorProductoSuspension.get(prod) || 0 : 0))
+        : '';
+
+      return {
+        ITEM: idx + 1,
+        ORDEN: o.order_id ?? '',
+        CONTRATO: o.contrato ?? '',
+        PRODUCTO: o.producto ?? '',
+        DIRECCION: o.direccion ?? '',
+        BARRIO: o.barrio ?? '',
+        ZONA_GEOGRAFICA: o.zona_geografica ?? '',
+        CUADRILLA: o.desunidad ?? '',
+        TECNICO: obtenerTecnicoVisible(o),
+        ACTIVIDAD: o.actividad_folio ?? '',
+        ESTADO: o.estado_orden ?? '',
+        CAUSALIDAD: o.estado_causal ?? '',
+        VALOR_DEUDA: o.valor_deuda !== null && o.valor_deuda !== undefined ? Number(o.valor_deuda) : '',
+        SALDO_MORA: o.saldo_mora !== null && o.saldo_mora !== undefined ? Number(o.saldo_mora) : '',
+        VALOR_PAGO_SUSPENSION: pagoRelacionadoSusp,
+        FECHA_ASIGNACION: o.fecha_asignacion
+          ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
+          : '',
+        FECHA_LEGALIZACION: o.fecha_legalizacion
+          ? new Date(o.fecha_legalizacion).toLocaleDateString('es-CO')
+          : 'Pendiente'
+      };
+    });
 
     const ws = XLSX.utils.json_to_sheet(filas);
     const wb = XLSX.utils.book_new();
