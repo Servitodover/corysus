@@ -67,10 +67,13 @@ function clasificarActividad(o) {
   if (folio === 'RECONEXION' || folio.includes('RECONEX') || desc.includes('RECONEX')) {
     return 'RECONEXION';
   }
-  if (desc.includes('SEGUIMIENTO') || folio.includes('SEGUIMIENTO')) {
-    return 'SEGUIMIENTO';
-  }
-  if (folio === 'SUSPENSION' || folio.includes('SUSPEN') || desc.includes('SUSPEN')) {
+  if (
+    desc.includes('SEGUIMIENTO') ||
+    folio.includes('SEGUIMIENTO') ||
+    folio === 'SUSPENSION' ||
+    folio.includes('SUSPEN') ||
+    desc.includes('SUSPEN')
+  ) {
     return 'SUSPENSION';
   }
   return 'OTRO';
@@ -78,9 +81,11 @@ function clasificarActividad(o) {
 
 function obtenerEtiquetaActividadFila(o, tipoGrupo) {
   if (tipoGrupo === 'VISITAS') return 'VISITAS RECUPERACION CARTERA';
-  if (tipoGrupo === 'SEGUIMIENTO') return 'SEGUIMIENTO A LA SUSPENSION';
   if (tipoGrupo === 'RECONEXION') return 'RECONEXION';
-  if (tipoGrupo === 'SUSPENSION') return 'SUSPENSION';
+  if (tipoGrupo === 'SUSPENSION') {
+    const raw = String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
+    return raw || 'SUSPENSION';
+  }
   return String(o.actividad_folio || o.actividad_desc || '').trim().toUpperCase();
 }
 
@@ -102,7 +107,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   const [cargando, setCargando] = useState(false);
 
   const [folioInicialSusp, setFolioInicialSusp] = useState(1);
-  const [folioInicialSeg, setFolioInicialSeg] = useState(1);
   const [folioInicialRec, setFolioInicialRec] = useState(1);
   const [folioInicialVis, setFolioInicialVis] = useState(1);
 
@@ -181,7 +185,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
   const { gruposPorTipo, estadisticas } = useMemo(() => {
     const suspensiones = [];
-    const seguimientos = [];
     const reconexiones = [];
     const visitas = [];
     let cerradasLegalizadas = 0;
@@ -201,7 +204,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       const item = { ...o, _fechaISO: isoLegalizacion };
 
       if (tipo === 'SUSPENSION') suspensiones.push(item);
-      else if (tipo === 'SEGUIMIENTO') seguimientos.push(item);
       else if (tipo === 'RECONEXION') reconexiones.push(item);
       else if (tipo === 'VISITAS') visitas.push(item);
     });
@@ -216,7 +218,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     return {
       gruposPorTipo: {
         SUSPENSION: suspensiones.sort(ordenarFn),
-        SEGUIMIENTO: seguimientos.sort(ordenarFn),
         RECONEXION: reconexiones.sort(ordenarFn),
         VISITAS: visitas.sort(ordenarFn)
       },
@@ -239,10 +240,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       SUSPENSION: {
         tituloBase: 'ACTAS DE SUSPENSION',
         archivo: 'FOLIOS_SUSPENSION'
-      },
-      SEGUIMIENTO: {
-        tituloBase: 'ACTAS DE SEGUIMIENTO A LA SUSPENSION',
-        archivo: 'FOLIOS_SEGUIMIENTO'
       },
       RECONEXION: {
         tituloBase: 'ACTAS DE RECONEXION',
@@ -341,7 +338,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   function descargarTodosLosArchivos() {
     const cola = [
       ['SUSPENSION', gruposPorTipo.SUSPENSION, folioInicialSusp],
-      ['SEGUIMIENTO', gruposPorTipo.SEGUIMIENTO, folioInicialSeg],
       ['RECONEXION', gruposPorTipo.RECONEXION, folioInicialRec],
       ['VISITAS', gruposPorTipo.VISITAS, folioInicialVis]
     ].filter(([, lista]) => lista.length > 0);
@@ -353,7 +349,6 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
   const totalGeneral =
     gruposPorTipo.SUSPENSION.length +
-    gruposPorTipo.SEGUIMIENTO.length +
     gruposPorTipo.RECONEXION.length +
     gruposPorTipo.VISITAS.length;
 
@@ -367,7 +362,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               Foliación de Actas por Fecha de Legalización — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Consulta directa por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>: Suspensiones, Seguimientos, Reconexiones y Visitas de Recuperación de Cartera.
+              Consulta directa por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>: Suspensiones (incluye seguimientos), Reconexiones y Visitas de Recuperación de Cartera.
             </p>
           </div>
 
@@ -455,11 +450,11 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800">
-              Archivo 1 • Suspensiones
+              Archivo 1 • Suspensiones y Seguimientos
             </span>
             <h4 className="font-bold text-sm text-white">ACTAS DE SUSPENSIÓN</h4>
             <p className="text-xs text-slate-400">
@@ -493,43 +488,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800">
-              Archivo 2 • Seguimientos
-            </span>
-            <h4 className="font-bold text-sm text-white">ACTAS DE SEGUIMIENTO</h4>
-            <p className="text-xs text-slate-400">
-              Órdenes encontradas: <strong className="text-white">{gruposPorTipo.SEGUIMIENTO.length}</strong>
-            </p>
-            <div className="pt-2">
-              <label className="block text-xs text-slate-400 mb-1 flex items-center gap-1">
-                <Hash size={12} /> Folio Inicial
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={folioInicialSeg}
-                onChange={(e) => setFolioInicialSeg(Number(e.target.value))}
-                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono"
-              />
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() =>
-              generarPdfFoliado('SEGUIMIENTO', gruposPorTipo.SEGUIMIENTO, folioInicialSeg)
-            }
-            disabled={gruposPorTipo.SEGUIMIENTO.length === 0}
-            className="w-full flex items-center justify-center gap-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-medium py-2.5 rounded-lg cursor-pointer"
-          >
-            <FileDown size={15} /> Generar PDF ({gruposPorTipo.SEGUIMIENTO.length})
-          </button>
-        </div>
-
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
-          <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
-              Archivo 3 • Reconexiones
+              Archivo 2 • Reconexiones
             </span>
             <h4 className="font-bold text-sm text-white">ACTAS DE RECONEXIÓN</h4>
             <p className="text-xs text-slate-400">
@@ -564,7 +524,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-between space-y-4">
           <div className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded bg-purple-950 text-purple-300 border border-purple-800">
-              Archivo 4 • Visitas Cartera
+              Archivo 3 • Visitas Cartera
             </span>
             <h4 className="font-bold text-sm text-white">VISITAS RECUPERACIÓN CARTERA</h4>
             <p className="text-xs text-slate-400">
@@ -607,4 +567,3 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     </div>
   );
 }
-
