@@ -37,6 +37,29 @@ function esOrdenAnulada(o) {
   return est.includes('ANULAD') || causal.includes('ANULAD');
 }
 
+function clasificarTipoOrden(o) {
+  const folio = normalizarTexto(o?.actividad_folio);
+  const desc = normalizarTexto(o?.actividad_desc);
+  const combinado = `${folio} ${desc}`;
+
+  if (combinado.includes('RECONEX')) return 'RECONEXION';
+  if (combinado.includes('VISITA') || combinado.includes('RECUPE')) return 'VISITA';
+  if (combinado.includes('SEGUIM')) return 'SEGUIMIENTO';
+  if (combinado.includes('SUSPEN')) return 'SUSPENSION';
+  return 'OTRA';
+}
+
+function obtenerTimestampOrden(o) {
+  const raw =
+    o?.fecha_legalizacion ||
+    o?.final_ejecucion ||
+    o?.fecha_cambio_estado ||
+    o?.fecha_asignacion;
+  if (!raw) return 0;
+  const t = new Date(raw).getTime();
+  return Number.isNaN(t) ? 0 : t;
+}
+
 function obtenerEtiquetaAgrupacion(o, agruparPor) {
   if (agruparPor === 'NOMBRE_TECNICO') {
     const tec = String(o.nombre_tecnico || '').trim();
@@ -69,6 +92,16 @@ function claseSemaforo(pct) {
   return 'text-rose-400';
 }
 
+function extraerValoresPagoBrutos(o) {
+  const pago = Number(o?.valor_pago) || 0;
+  const financiado = Number(o?.valor_financiado) || 0;
+  const recuperado =
+    o?.cartera_recuperada !== undefined && o?.cartera_recuperada !== null
+      ? Number(o.cartera_recuperada) || 0
+      : pago + financiado;
+  return { pago, financiado, recuperado };
+}
+
 export default function DashboardCartera({ ordenes = [], zonaActiva }) {
   const [agruparPor, setAgruparPor] = useState('DESUNIDAD');
   const [filtroResponsable, setFiltroResponsable] = useState('TODOS');
@@ -89,6 +122,81 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     () => ordenes.filter((o) => !esOrdenAnulada(o)),
     [ordenes]
   );
+
+  // Resuelve qué orden recibe el pago por producto:
+  // - Reconexiones nunca suman pago/recuperación.
+  // - Si existe seguimiento para el producto, el pago se traslada al seguimiento (última acción).
+  // - Visitas conservan su propio pago.
+  const mapaPagoEfectivoPorOrden = useMemo(() => {
+    const porProducto = new Map();
+
+    ordenesActivas.forEach((o, idx) => {
+      const tipo = clasificarTipoOrden(o);
+      if (tipo === 'RECONEXION') return;
+
+      const prod =
+        o?.producto !== null && o?.producto !== undefined
+          ? String(o.producto).trim()
+          : '';
+      const key = prod ? `PROD_${prod}` : `ORD_${o?.order_id ?? idx}`;
+      const idOrden = String(o?.order_id ?? idx);
+
+      if (!porProducto.has(key)) {
+        porProducto.set(key, []);
+      }
+      porProducto.get(key).push({ o, idOrden, tipo });
+    });
+
+    const efectivo = new Map();
+
+    for (const grupo of porProducto.values()) {
+      const suspYSeg = grupo.filter(
+        (x) => x.tipo === 'SUSPENSION' || x.tipo === 'SEGUIMIENTO'
+      );
+      const visitas = grupo.filter((x) => x.tipo === 'VISITA');
+
+      if (suspYSeg.length > 0) {
+        suspYSeg.sort((a, b) => {
+          const pesoA = a.tipo === 'SEGUIMIENTO' ? 1 : 0;
+          const pesoB = b.tipo === 'SEGUIMIENTO' ? 1 : 0;
+          const tA = obtenerTimestampOrden(a.o);
+          const tB = obtenerTimestampOrden(b.o);
+          if (tA !== tB) return tB - tA;
+          if (pesoA !== pesoB) return pesoB - pesoA;
+          return Number(b.o?.order_id || 0) - Number(a.o?.order_id || 0);
+        });
+
+        const ganadora = suspYSeg[0];
+        let maxPago = 0;
+        let maxFin = 0;
+        let maxRec = 0;
+
+        for (const item of suspYSeg) {
+          const v = extraerValoresPagoBrutos(item.o);
+          if (v.pago > maxPago) maxPago = v.pago;
+          if (v.financiado > maxFin) maxFin = v.financiado;
+          if (v.recuperado > maxRec) maxRec = v.recuperado;
+        }
+
+        efectivo.set(ganadora.idOrden, {
+          pago: maxPago,
+          financiado: maxFin,
+          recuperado: maxRec > 0 ? maxRec : maxPago + maxFin
+        });
+      }
+
+      for (const item of visitas) {
+        const v = extraerValoresPagoBrutos(item.o);
+        efectivo.set(item.idOrden, {
+          pago: v.pago,
+          financiado: v.financiado,
+          recuperado: v.recuperado
+        });
+      }
+    }
+
+    return efectivo;
+  }, [ordenesActivas]);
 
   const actividades = useMemo(() => {
     const set = new Set(
@@ -131,7 +239,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
 
     const porResponsable = new Map();
 
-    for (const o of filtradas) {
+    filtradas.forEach((o, idx) => {
       const clave = obtenerClaveAgrupacion(o, agruparPor);
       const nombre = obtenerEtiquetaAgrupacion(o, agruparPor);
       const referenciaSecundaria =
@@ -139,12 +247,12 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           ? normalizarTexto(o.desunidad || '')
           : normalizarTexto(o.nombre_tecnico || '');
 
-      const pago = Number(o.valor_pago) || 0;
-      const financiado = Number(o.valor_financiado) || 0;
-      const recuperado =
-        o.cartera_recuperada !== undefined && o.cartera_recuperada !== null
-          ? Number(o.cartera_recuperada) || 0
-          : pago + financiado;
+      const idOrden = String(o?.order_id ?? idx);
+      const pagoEfectivo = mapaPagoEfectivoPorOrden.get(idOrden) || {
+        pago: 0,
+        financiado: 0,
+        recuperado: 0
+      };
 
       const deuda = Number(o.valor_deuda) || 0;
       const mora = Number(o.saldo_mora) || 0;
@@ -177,13 +285,13 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       }
       acc.ordenes += 1;
       if (tieneCartera) acc.ordenesConCartera += 1;
-      if (recuperado > 0) acc.ordenesRecuperadas += 1;
+      if (pagoEfectivo.recuperado > 0) acc.ordenesRecuperadas += 1;
       acc.deuda += deuda;
       acc.mora += mora;
-      acc.pagos += pago;
-      acc.financiado += financiado;
-      acc.recuperado += recuperado;
-    }
+      acc.pagos += pagoEfectivo.pago;
+      acc.financiado += pagoEfectivo.financiado;
+      acc.recuperado += pagoEfectivo.recuperado;
+    });
 
     return Array.from(porResponsable.values())
       .map((item) => ({
@@ -193,7 +301,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         pctRecuperacion: calcularPctRecuperacion(item.recuperado, item.deuda, item.mora)
       }))
       .sort((a, b) => b.recuperado - a.recuperado);
-  }, [ordenesActivas, agruparPor, filtroResponsable, actividadSel, desde, hasta]);
+  }, [ordenesActivas, agruparPor, filtroResponsable, actividadSel, desde, hasta, mapaPagoEfectivoPorOrden]);
 
   const totales = useMemo(() => {
     const acc = rankingResponsables.reduce(
@@ -243,7 +351,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               Recuperación de Cartera por {etiquetaSingular} — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-slate-400">
-              Cartera PDF (deuda / mora) vs. Pagos + Financiaciones • Con cartera: {totales.ordenesConCartera}/{totales.ordenes} • Excluidas: {totalAnuladas} anuladas
+              Cartera PDF (deuda / mora) vs. Pagos + Financiaciones (Suspensiones/Seguimientos y Visitas, sin reconexiones) • Con cartera: {totales.ordenesConCartera}/{totales.ordenes} • Excluidas: {totalAnuladas} anuladas
             </p>
           </div>
         </div>
@@ -515,4 +623,3 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     </div>
   );
 }
-
