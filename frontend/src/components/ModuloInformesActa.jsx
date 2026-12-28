@@ -74,6 +74,11 @@ function esSuspensionOSeguimiento(o) {
   );
 }
 
+function esSeguimiento(o) {
+  const combinado = `${normalizarTexto(o?.actividad_folio)} ${normalizarTexto(o?.actividad_desc)}`;
+  return combinado.includes('SEGUIM');
+}
+
 function esRural(o) {
   return normalizarTexto(o?.zona_geografica).includes('RURAL');
 }
@@ -91,6 +96,27 @@ function obtenerFechaReferencia(o) {
     o?.fecha_asignacion ||
     null
   );
+}
+
+function obtenerPeriodoMesActa(o) {
+  const per = String(o?.periodo_factura || '').trim();
+  if (per) {
+    const limpio = per.replace(/\s+/g, '-');
+    if (/^\d{1,2}-\d{4}$/.test(limpio)) {
+      const [mm, yyyy] = limpio.split('-');
+      return `${yyyy}-${mm.padStart(2, '0')}`;
+    }
+    if (/^\d{4}-\d{1,2}$/.test(limpio)) {
+      const [yyyy, mm] = limpio.split('-');
+      return `${yyyy}-${mm.padStart(2, '0')}`;
+    }
+    return limpio.toUpperCase();
+  }
+  const ref = obtenerFechaReferencia(o);
+  if (!ref) return 'SIN-PERIODO';
+  const d = new Date(ref);
+  if (Number.isNaN(d.getTime())) return 'SIN-PERIODO';
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 function GraficoBarrasPct({ titulo, filas, colorClass = 'bg-emerald-500' }) {
@@ -267,14 +293,75 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
   const { filasCuadrilla, kpis } = useMemo(() => {
     const productosConPago = new Set();
     const productosConReconexion = new Set();
+    const gruposSuspSeg = new Map();
+    const efectivoPorOrden = new Map();
 
-    for (const o of ordenesFiltradas) {
-      if (esOrdenAnulada(o)) continue;
-      const prod = o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
+    ordenesFiltradas.forEach((o, idx) => {
+      if (esOrdenAnulada(o)) return;
+      const idOrden = String(o?.order_id ?? idx);
+      const prod =
+        o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
       const pago = Number(o?.valor_pago) || 0;
       const fin = Number(o?.valor_financiado) || 0;
+      const recBruto =
+        o?.cartera_recuperada !== undefined && o?.cartera_recuperada !== null
+          ? Number(o.cartera_recuperada) || 0
+          : pago + fin;
+      const deuda = Number(o?.valor_deuda) || 0;
+      const mora = Number(o?.saldo_mora) || 0;
+      const carteraRef = deuda > 0 ? deuda : mora;
+
       if (prod && (pago > 0 || fin > 0)) productosConPago.add(prod);
-      if (prod && esReconexion(o)) productosConReconexion.add(prod);
+      if (prod && esReconexion(o)) {
+        productosConReconexion.add(prod);
+        return;
+      }
+
+      if (esSuspensionOSeguimiento(o)) {
+        const zona = o?.zona_id ? String(o.zona_id).trim() : '';
+        const periodo = obtenerPeriodoMesActa(o);
+        const key = prod ? `Z_${zona}_PROD_${prod}_PER_${periodo}` : `ORD_${idOrden}`;
+        if (!gruposSuspSeg.has(key)) gruposSuspSeg.set(key, []);
+        gruposSuspSeg.get(key).push({
+          o,
+          idOrden,
+          pago,
+          fin,
+          rec: recBruto,
+          carteraRef,
+          esSeg: esSeguimiento(o)
+        });
+      } else {
+        efectivoPorOrden.set(idOrden, {
+          carteraRef,
+          pago,
+          fin,
+          rec: recBruto
+        });
+      }
+    });
+
+    for (const grupo of gruposSuspSeg.values()) {
+      grupo.sort((a, b) => {
+        const tA = new Date(obtenerFechaReferencia(a.o) || 0).getTime() || 0;
+        const tB = new Date(obtenerFechaReferencia(b.o) || 0).getTime() || 0;
+        if (tA !== tB) return tB - tA;
+        if (a.esSeg !== b.esSeg) return b.esSeg ? 1 : -1;
+        return Number(b.o?.order_id || 0) - Number(a.o?.order_id || 0);
+      });
+
+      const ganadora = grupo[0];
+      const carteraRef = Math.max(0, ...grupo.map((x) => x.carteraRef));
+      const pago = Math.max(0, ...grupo.map((x) => x.pago));
+      const fin = Math.max(0, ...grupo.map((x) => x.fin));
+      const recMax = Math.max(0, ...grupo.map((x) => x.rec));
+
+      efectivoPorOrden.set(ganadora.idOrden, {
+        carteraRef,
+        pago,
+        fin,
+        rec: recMax > 0 ? recMax : pago + fin
+      });
     }
 
     const mapa = new Map();
@@ -284,7 +371,8 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
     let totalCartera = 0;
     let totalRecaudado = 0;
 
-    for (const o of ordenesFiltradas) {
+    ordenesFiltradas.forEach((o, idx) => {
+      const idOrden = String(o?.order_id ?? idx);
       const unidad = String(o?.desunidad || 'SIN DESUNIDAD').trim() || 'SIN DESUNIDAD';
       if (!mapa.has(unidad)) {
         mapa.set(unidad, {
@@ -305,27 +393,22 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       }
       const acc = mapa.get(unidad);
 
-      const deuda = Number(o?.valor_deuda) || 0;
-      const mora = Number(o?.saldo_mora) || 0;
-      const carteraRef = deuda > 0 ? deuda : mora;
-      const pago = Number(o?.valor_pago) || 0;
-      const fin = Number(o?.valor_financiado) || 0;
-      const rec =
-        o?.cartera_recuperada !== undefined && o?.cartera_recuperada !== null
-          ? Number(o.cartera_recuperada) || 0
-          : pago + fin;
-
       if (esOrdenAnulada(o)) {
+        const deuda = Number(o?.valor_deuda) || 0;
+        const mora = Number(o?.saldo_mora) || 0;
+        const carteraAnu = deuda > 0 ? deuda : mora;
         acc.anuladas += 1;
-        acc.carteraAnuladas += carteraRef;
+        acc.carteraAnuladas += carteraAnu;
         totalAnu += 1;
-        continue;
+        return;
       }
+
+      const ef = efectivoPorOrden.get(idOrden) || { carteraRef: 0, pago: 0, fin: 0, rec: 0 };
 
       if (esSuspensionOSeguimiento(o)) {
         acc.totalSuspEjec += 1;
-        acc.carteraEntregada += carteraRef;
-        totalCartera += carteraRef;
+        acc.carteraEntregada += ef.carteraRef;
+        totalCartera += ef.carteraRef;
 
         const rural = esRural(o);
         if (rural) {
@@ -339,18 +422,20 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
 
         const prod =
           o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
-        if (pago > 0 || fin > 0 || (prod && productosConPago.has(prod))) {
-          acc.reconPago += 1;
-        } else if (prod && productosConReconexion.has(prod)) {
+        if (
+          ef.pago > 0 ||
+          ef.fin > 0 ||
+          (prod && (productosConPago.has(prod) || productosConReconexion.has(prod)))
+        ) {
           acc.reconPago += 1;
         }
       }
 
-      acc.valorPagos += pago;
-      acc.valorFinanciado += fin;
-      acc.valorRecaudado += rec;
-      totalRecaudado += rec;
-    }
+      acc.valorPagos += ef.pago;
+      acc.valorFinanciado += ef.fin;
+      acc.valorRecaudado += ef.rec;
+      totalRecaudado += ef.rec;
+    });
 
     const filas = Array.from(mapa.values()).sort(
       (a, b) => b.totalSuspEjec - a.totalSuspEjec || a.unidad.localeCompare(b.unidad, 'es')
@@ -372,6 +457,22 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       }
     };
   }, [ordenesFiltradas, diasHabiles, factorNormal]);
+
+  const totalesTabla = useMemo(() => {
+    return filasCuadrilla.reduce(
+      (acc, f) => {
+        acc.urb += f.urbEfectivas;
+        acc.rural += f.ruralEfectivas;
+        acc.ejec += f.totalSuspEjec;
+        acc.recon += f.reconPago;
+        acc.cartera += f.carteraEntregada;
+        acc.recaudado += f.valorRecaudado;
+        acc.anuladas += f.anuladas;
+        return acc;
+      },
+      { urb: 0, rural: 0, ejec: 0, recon: 0, cartera: 0, recaudado: 0, anuladas: 0 }
+    );
+  }, [filasCuadrilla]);
 
   const seriesEfectividad = useMemo(
     () =>
@@ -715,6 +816,34 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
                 })
               )}
             </tbody>
+            {filasCuadrilla.length > 0 && (
+              <tfoot className="bg-slate-800/70 font-bold text-xs text-white">
+                <tr>
+                  <td className="p-3">TOTAL GENERAL</td>
+                  <td className="p-3 text-right font-mono">{totalesTabla.urb}</td>
+                  <td className="p-3 text-right font-mono">{totalesTabla.rural}</td>
+                  <td className="p-3 text-right font-mono text-blue-300">{totalesTabla.ejec}</td>
+                  <td className="p-3 text-right font-mono text-emerald-300">{totalesTabla.recon}</td>
+                  <td className="p-3 text-right font-mono">
+                    {totalesTabla.ejec > 0
+                      ? `${((totalesTabla.recon / totalesTabla.ejec) * 100).toFixed(1)}%`
+                      : '0.0%'}
+                  </td>
+                  <td className="p-3 text-right font-mono text-amber-300 whitespace-nowrap">
+                    {formatoCOP.format(totalesTabla.cartera)}
+                  </td>
+                  <td className="p-3 text-right font-mono text-emerald-400 whitespace-nowrap">
+                    {formatoCOP.format(totalesTabla.recaudado)}
+                  </td>
+                  <td className="p-3 text-right font-mono">
+                    {totalesTabla.cartera > 0
+                      ? `${((totalesTabla.recaudado / totalesTabla.cartera) * 100).toFixed(1)}%`
+                      : '0.0%'}
+                  </td>
+                  <td className="p-3 text-right font-mono text-rose-400">{totalesTabla.anuladas}</td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
       </div>

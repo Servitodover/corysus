@@ -236,6 +236,97 @@ def normalizar_texto_limpio(val):
     return limpio or None
 
 
+def _clasificar_actividad_pago(row) -> str:
+    folio = normalizar_texto_limpio(row.get("actividad_folio")) or ""
+    desc = normalizar_texto_limpio(row.get("actividad_desc")) or ""
+    texto = f"{folio} {desc}".upper()
+    if "RECONEX" in texto or "RECO" in folio.upper():
+        return "RECONEXION"
+    if "VISITA" in texto or "RECUPE" in texto:
+        return "VISITA"
+    if "SEGUIM" in texto:
+        return "SEGUIMIENTO"
+    if "SUSPEN" in texto:
+        return "SUSPENSION"
+    return "OTRA"
+
+
+def organizar_pagos_dataframe(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Evita duplicación de pagos antes del UPSERT:
+    - Reconexiones quedan en 0 para no duplicar recaudo.
+    - Si un mismo producto tiene suspensión y seguimiento, el pago se conserva
+      únicamente en la acción más reciente (priorizando seguimiento).
+    - Las visitas conservan su propio pago.
+    """
+    if df.empty or "valor_pago" not in df.columns:
+        return df
+
+    df = df.copy()
+    df["valor_pago"] = pd.to_numeric(df["valor_pago"], errors="coerce").fillna(0.0)
+    if "valor_financiado" in df.columns:
+        df["valor_financiado"] = pd.to_numeric(df["valor_financiado"], errors="coerce").fillna(0.0)
+
+    tipos = df.apply(_clasificar_actividad_pago, axis=1)
+
+    # 1. Cero en reconexiones
+    mask_rec = tipos == "RECONEXION"
+    df.loc[mask_rec, "valor_pago"] = 0.0
+    if "valor_financiado" in df.columns:
+        df.loc[mask_rec, "valor_financiado"] = 0.0
+
+    # 2. Deduplicar pagos entre SUSPENSIÓN y SEGUIMIENTO del mismo producto
+    if "producto" in df.columns:
+        ref_col = None
+        for cand in ("fecha_legalizacion", "final_ejecucion", "fecha_cambio_estado", "fecha_asignacion"):
+            if cand in df.columns:
+                ref_col = cand
+                break
+
+        grupos_susp_seg = {}
+        for idx in df.index:
+            if tipos.at[idx] not in ("SUSPENSION", "SEGUIMIENTO"):
+                continue
+            prod = df.at[idx, "producto"]
+            if pd.isna(prod) or str(prod).strip() == "":
+                continue
+            key = (df.at[idx, "zona_id"] if "zona_id" in df.columns else "", str(prod).strip())
+            grupos_susp_seg.setdefault(key, []).append(idx)
+
+        ajustados = 0
+        for idxs in grupos_susp_seg.values():
+            if len(idxs) <= 1:
+                continue
+
+            def _clave_orden(i):
+                es_seg = 1 if tipos.at[i] == "SEGUIMIENTO" else 0
+                ts = pd.to_datetime(df.at[i, ref_col], errors="coerce") if ref_col else pd.NaT
+                ts_val = ts.timestamp() if pd.notna(ts) else -1.0
+                oid = int(df.at[i, "order_id"]) if pd.notna(df.at[i, "order_id"]) else 0
+                return (ts_val, es_seg, oid)
+
+            ordenados = sorted(idxs, key=_clave_orden, reverse=True)
+            ganador = ordenados[0]
+            max_pago = max(float(df.at[i, "valor_pago"] or 0.0) for i in ordenados)
+
+            for i in ordenados:
+                if i == ganador:
+                    if max_pago > 0:
+                        df.at[i, "valor_pago"] = max_pago
+                else:
+                    if float(df.at[i, "valor_pago"] or 0.0) != 0.0:
+                        df.at[i, "valor_pago"] = 0.0
+                        ajustados += 1
+
+        if ajustados:
+            logging.info(
+                f"Organización de pagos: se limpiaron {ajustados} pago(s) duplicado(s) "
+                "en suspensiones previas con seguimiento posterior."
+            )
+
+    return df
+
+
 def auditar_cambios_oracle_vs_pg(pg_conn, df_nuevo: pd.DataFrame):
     """Compara las órdenes traídas de Oracle con el estado actual en Supabase antes del UPSERT."""
     order_ids = [int(x) for x in df_nuevo["order_id"].dropna().unique()]
@@ -404,6 +495,8 @@ def sincronizar_cedenar(pg_conn):
                 how="left"
             ).drop(columns=["operating_unit_id_oracle"])
 
+            df = organizar_pagos_dataframe(df)
+
             auditar_cambios_oracle_vs_pg(pg_conn, df)
 
             columnas = list(df.columns)
@@ -475,4 +568,3 @@ if __name__ == "__main__":
             if lock_adquirido:
                 liberar_advisory_lock(pg_conn)
             pg_conn.close()
-

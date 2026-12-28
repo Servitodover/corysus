@@ -6,10 +6,10 @@ import { Upload, FileText, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
-const RE_ACTA = /ACTA DE SUSPENSI[ÓO]N No:\s*(\d+)/i;
+const RE_ACTA = /ACTA DE (?:SEGUIMIENTO\s+)?SUSPENSI[ÓO]N No:\s*(\d+)/i;
 const RE_CONTRATO = /Contrato:\s*(\d+)/i;
 const RE_PRODUCTO = /Producto:\s*\|?\s*(\d+)/i;
-const RE_PERIODO = /Periodo Factura\s*\|?\s*(\d{1,2}\s+\d{4})/i;
+const RE_PERIODO = /Periodo Factura\s*\|?\s*(\d{1,2}[\s\/\-]\d{4}|\d{4}[\s\/\-]\d{1,2})/i;
 const RE_DEUDA = /Valor deuda:\s*\|?\s*\$?\s*([\d,\.]+)/i;
 const RE_MORA = /Saldo en mora\s*:\s*\|?\s*\$?\s*([\d,\.]+)/i;
 const RE_JUR = /C\.\s*Cobro Juridico\s*:\s*\|?\s*\$?\s*([\d,\.]*)/i;
@@ -24,9 +24,23 @@ function normalizarTexto(val) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+function normalizarPeriodoFactura(raw) {
+  if (!raw) return null;
+  const limpio = String(raw).trim().replace(/\s+/g, ' ');
+  const mMesAnio = limpio.match(/^(\d{1,2})[\s\/\-](\d{4})$/);
+  if (mMesAnio) {
+    return `${mMesAnio[1].padStart(2, '0')} ${mMesAnio[2]}`;
+  }
+  const mAnioMes = limpio.match(/^(\d{4})[\s\/\-](\d{1,2})$/);
+  if (mAnioMes) {
+    return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
+  }
+  return limpio;
+}
+
 function esSuspensionOSeguimiento(orden) {
   const txt = `${normalizarTexto(orden?.actividad_folio)} ${normalizarTexto(orden?.actividad_desc)}`;
-  if (txt.includes('RECONEX')) return false;
+  if (txt.includes('RECONEX') || txt.includes('RECO')) return false;
   return txt.includes('SUSPEN') || txt.includes('SEGUIM');
 }
 
@@ -79,16 +93,25 @@ async function extraerRegistrosPdf(file) {
     const mPro = RE_PRODUCTO.exec(txt);
     const mPer = RE_PERIODO.exec(txt);
 
+    const periodoNormalizado = mPer ? normalizarPeriodoFactura(mPer[1]) : null;
+    const prev = porOrden.get(orderId);
+
+    const deudaVal = mDeuda ? parseCop(mDeuda[1]) : null;
+    const moraVal = mMora ? parseCop(mMora[1]) : null;
+    const jurVal = mJur ? parseCop(mJur[1]) || 0 : 0;
+    const invVal = mInv ? parseCop(mInv[1]) || 0 : 0;
+    const factVal = mFact ? Number(mFact[1]) : null;
+
     porOrden.set(orderId, {
       order_id: orderId,
-      contrato: mCon ? Number(mCon[1]) : null,
-      producto: mPro ? Number(mPro[1]) : null,
-      periodo_factura: mPer ? mPer[1].trim() : null,
-      valor_deuda: mDeuda ? parseCop(mDeuda[1]) : null,
-      saldo_mora: mMora ? parseCop(mMora[1]) : null,
-      cobro_juridico: mJur ? parseCop(mJur[1]) || 0 : 0,
-      investigacion: mInv ? parseCop(mInv[1]) || 0 : 0,
-      facturas_deuda: mFact ? Number(mFact[1]) : null
+      contrato: mCon ? Number(mCon[1]) : prev?.contrato ?? null,
+      producto: mPro ? Number(mPro[1]) : prev?.producto ?? null,
+      periodo_factura: periodoNormalizado || prev?.periodo_factura || null,
+      valor_deuda: deudaVal !== null ? deudaVal : prev?.valor_deuda ?? null,
+      saldo_mora: moraVal !== null ? moraVal : prev?.saldo_mora ?? null,
+      cobro_juridico: jurVal || prev?.cobro_juridico || 0,
+      investigacion: invVal || prev?.investigacion || 0,
+      facturas_deuda: factVal !== null ? factVal : prev?.facturas_deuda ?? null
     });
   }
 
@@ -201,18 +224,20 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
           const aplica = ordenBd && esSuspensionOSeguimiento(ordenBd);
 
           if (aplica) {
+            const payloadUpdate = {
+              cobro_juridico: reg.cobro_juridico,
+              investigacion: reg.investigacion,
+              facturas_deuda: reg.facturas_deuda,
+              acta_cedenar_origen: item.nombre_archivo,
+              cartera_actualizada_en: new Date().toISOString()
+            };
+            if (reg.valor_deuda !== null) payloadUpdate.valor_deuda = reg.valor_deuda;
+            if (reg.saldo_mora !== null) payloadUpdate.saldo_mora = reg.saldo_mora;
+            if (reg.periodo_factura) payloadUpdate.periodo_factura = reg.periodo_factura;
+
             const { error: errUpd } = await supabase
               .from('ordenes_operativas')
-              .update({
-                valor_deuda: reg.valor_deuda,
-                saldo_mora: reg.saldo_mora,
-                cobro_juridico: reg.cobro_juridico,
-                investigacion: reg.investigacion,
-                facturas_deuda: reg.facturas_deuda,
-                periodo_factura: reg.periodo_factura,
-                acta_cedenar_origen: item.nombre_archivo,
-                cartera_actualizada_en: new Date().toISOString()
-              })
+              .update(payloadUpdate)
               .eq('zona_id', zonaActiva.zona_id)
               .eq('order_id', reg.order_id);
             if (errUpd) throw errUpd;
@@ -286,7 +311,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               Captura de Cartera desde Actas PDF — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              Sube uno o varios PDFs de actas de suspensión de CEDENAR. El sistema valida por SHA-256 si el archivo ya fue cargado en esta zona y actualiza solo órdenes de <strong>Suspensión / Seguimiento</strong>.
+              Sube uno o varios PDFs de actas de suspensión o seguimiento de CEDENAR. Valida por SHA-256 y actualiza cartera en órdenes de <strong>Suspensión / Seguimiento</strong> sin sobrescribir con nulos.
             </p>
           </div>
 
