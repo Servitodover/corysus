@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { Upload, FileText, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide-react';
+import {
+  Upload,
+  FileText,
+  AlertTriangle,
+  CheckCircle2,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight
+} from 'lucide-react';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -151,6 +159,9 @@ async function extraerRegistrosPdf(file) {
 
 export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActualizada }) {
   const [historial, setHistorial] = useState([]);
+  const [totalHistorial, setTotalHistorial] = useState(0);
+  const [paginaActual, setPaginaActual] = useState(1);
+  const [tamanoPagina, setTamanoPagina] = useState(15);
   const [cargandoHistorial, setCargandoHistorial] = useState(false);
   const [procesando, setProcesando] = useState(false);
   const [forzarDuplicado, setForzarDuplicado] = useState(false);
@@ -159,22 +170,45 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
   const [preview, setPreview] = useState(null);
 
   useEffect(() => {
-    if (zonaActiva?.zona_id) cargarHistorial();
+    if (zonaActiva?.zona_id) {
+      setPaginaActual(1);
+      cargarHistorial(1, tamanoPagina);
+    }
   }, [zonaActiva?.zona_id]);
 
-  async function cargarHistorial() {
+  async function cargarHistorial(pagina = paginaActual, tamano = tamanoPagina) {
+    if (!zonaActiva?.zona_id) return;
     setCargandoHistorial(true);
-    const { data, error: errHist } = await supabase
+    const desde = (pagina - 1) * tamano;
+    const hasta = desde + tamano - 1;
+
+    const { data, count, error: errHist } = await supabase
       .from('importaciones_cartera_pdf')
-      .select('*')
+      .select('*', { count: 'exact' })
       .eq('zona_id', zonaActiva.zona_id)
       .order('creado_en', { ascending: false })
-      .limit(20);
+      .range(desde, hasta);
+
     if (errHist) {
       setError('Error cargando historial PDF: ' + errHist.message);
     }
     setHistorial(data || []);
+    setTotalHistorial(typeof count === 'number' ? count : (data || []).length);
     setCargandoHistorial(false);
+  }
+
+  function cambiarPagina(nuevaPagina) {
+    const totalPaginas = Math.max(1, Math.ceil(totalHistorial / tamanoPagina));
+    const clamped = Math.min(Math.max(1, nuevaPagina), totalPaginas);
+    setPaginaActual(clamped);
+    cargarHistorial(clamped, tamanoPagina);
+  }
+
+  function cambiarTamanoPagina(nuevoTamano) {
+    const tam = Number(nuevoTamano) || 15;
+    setTamanoPagina(tam);
+    setPaginaActual(1);
+    cargarHistorial(1, tam);
   }
 
   async function onSeleccionarArchivos(e) {
@@ -331,7 +365,8 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
         `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalNoEncontradas} no encontradas/no aplican (${totalSinMatchZona} sin match en esta zona), ${archivosOmitidos} archivo(s) duplicado(s) omitido(s).`
       );
       setPreview(null);
-      await cargarHistorial();
+      setPaginaActual(1);
+      await cargarHistorial(1, tamanoPagina);
       if (onCarteraActualizada) onCarteraActualizada();
     } catch (err) {
       setError('Error guardando cartera en Supabase: ' + (err.message || err));
@@ -343,6 +378,10 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
   const hayRegistrosValidos =
     Array.isArray(preview) &&
     preview.some((item) => (!item.yaCargado || forzarDuplicado) && (item.registros?.length || 0) > 0);
+
+  const totalPaginas = Math.max(1, Math.ceil(totalHistorial / tamanoPagina));
+  const inicioRango = totalHistorial === 0 ? 0 : (paginaActual - 1) * tamanoPagina + 1;
+  const finRango = Math.min(totalHistorial, paginaActual * tamanoPagina);
 
   return (
     <div className="space-y-6">
@@ -408,7 +447,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
                 Confirmar y cargar cartera
               </button>
             </div>
-            <div className="divide-y divide-slate-800 text-xs">
+            <div className="divide-y divide-slate-800 text-xs max-h-72 overflow-y-auto">
               {preview.map((item) => {
                 const sumaDeuda = item.registros.reduce((acc, r) => acc + (r.valor_deuda || 0), 0);
                 const sumaMora = item.registros.reduce((acc, r) => acc + (r.saldo_mora || 0), 0);
@@ -445,19 +484,37 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
       </div>
 
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-          <h4 className="font-semibold text-sm">Historial de PDFs cargados — {zonaActiva?.zona_nombre}</h4>
-          <button
-            type="button"
-            onClick={cargarHistorial}
-            className="text-xs inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg cursor-pointer"
-          >
-            <RefreshCw size={13} className={cargandoHistorial ? 'animate-spin' : ''} /> Actualizar
-          </button>
+        <div className="p-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <h4 className="font-semibold text-sm">
+            Historial de PDFs cargados ({totalHistorial}) — {zonaActiva?.zona_nombre}
+          </h4>
+          <div className="flex items-center gap-2 text-xs">
+            <label className="text-slate-400 flex items-center gap-1.5">
+              Filas:
+              <select
+                value={tamanoPagina}
+                onChange={(e) => cambiarTamanoPagina(e.target.value)}
+                className="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-white"
+              >
+                <option value={10}>10</option>
+                <option value={15}>15</option>
+                <option value={25}>25</option>
+                <option value={50}>50</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => cargarHistorial(paginaActual, tamanoPagina)}
+              className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg cursor-pointer"
+            >
+              <RefreshCw size={13} className={cargandoHistorial ? 'animate-spin' : ''} /> Actualizar
+            </button>
+          </div>
         </div>
-        <div className="overflow-x-auto">
+
+        <div className="overflow-x-auto overflow-y-auto max-h-96">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-800/80 text-slate-300 uppercase">
+            <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
               <tr>
                 <th className="p-3">Archivo</th>
                 <th className="p-3">Págs.</th>
@@ -493,7 +550,32 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
             </tbody>
           </table>
         </div>
+
+        <div className="p-3 border-t border-slate-800 bg-slate-900/90 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+          <span>
+            Mostrando {inicioRango}–{finRango} de {totalHistorial} registro(s) • Página {paginaActual} de {totalPaginas}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => cambiarPagina(paginaActual - 1)}
+              disabled={cargandoHistorial || paginaActual <= 1}
+              className="inline-flex items-center gap-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white px-2.5 py-1.5 rounded-lg cursor-pointer"
+            >
+              <ChevronLeft size={14} /> Anterior
+            </button>
+            <button
+              type="button"
+              onClick={() => cambiarPagina(paginaActual + 1)}
+              disabled={cargandoHistorial || paginaActual >= totalPaginas}
+              className="inline-flex items-center gap-1 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white px-2.5 py-1.5 rounded-lg cursor-pointer"
+            >
+              Siguiente <ChevronRight size={14} />
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );
 }
+
