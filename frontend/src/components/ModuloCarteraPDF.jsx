@@ -72,13 +72,15 @@ async function calcularSha256(buffer) {
 async function extraerRegistrosPdf(file) {
   const buffer = await file.arrayBuffer();
   const sha256 = await calcularSha256(buffer.slice(0));
-  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
   const porOrden = new Map();
+  let paginasConTexto = 0;
 
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const content = await page.getTextContent();
-    const txt = content.items.map((it) => it.str).join(' ');
+    const txt = content.items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim();
+    if (txt.length > 0) paginasConTexto += 1;
 
     const mActa = RE_ACTA.exec(txt);
     if (!mActa) continue;
@@ -119,6 +121,7 @@ async function extraerRegistrosPdf(file) {
     nombre_archivo: file.name,
     archivo_sha256: sha256,
     total_paginas: pdf.numPages,
+    paginas_con_texto: paginasConTexto,
     registros: Array.from(porOrden.values())
   };
 }
@@ -138,12 +141,15 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
 
   async function cargarHistorial() {
     setCargandoHistorial(true);
-    const { data } = await supabase
+    const { data, error: errHist } = await supabase
       .from('importaciones_cartera_pdf')
       .select('*')
       .eq('zona_id', zonaActiva.zona_id)
       .order('creado_en', { ascending: false })
       .limit(20);
+    if (errHist) {
+      setError('Error cargando historial PDF: ' + errHist.message);
+    }
     setHistorial(data || []);
     setCargandoHistorial(false);
   }
@@ -193,6 +199,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     try {
       let totalActualizadas = 0;
       let totalNoEncontradas = 0;
+      let totalSinMatchZona = 0;
       let archivosOmitidos = 0;
 
       for (const item of preview) {
@@ -217,10 +224,12 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
 
         let actualizadas = 0;
         let noEncontradas = 0;
+        let sinMatchZona = 0;
         const detalles = [];
 
         for (const reg of item.registros) {
           const ordenBd = ordenesZonaMap.get(reg.order_id);
+          if (!ordenBd) sinMatchZona += 1;
           const aplica = ordenBd && esSuspensionOSeguimiento(ordenBd);
 
           if (aplica) {
@@ -286,10 +295,11 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
 
         totalActualizadas += actualizadas;
         totalNoEncontradas += noEncontradas;
+        totalSinMatchZona += sinMatchZona;
       }
 
       setMensaje(
-        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalNoEncontradas} no encontradas/no aplican, ${archivosOmitidos} archivo(s) duplicado(s) omitido(s).`
+        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalNoEncontradas} no encontradas/no aplican (${totalSinMatchZona} sin match en esta zona), ${archivosOmitidos} archivo(s) duplicado(s) omitido(s).`
       );
       setPreview(null);
       await cargarHistorial();
@@ -374,10 +384,15 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
                     <div>
                       <p className="font-semibold text-white">{item.nombre_archivo}</p>
                       <p className="text-slate-400">
-                        {item.total_paginas} págs. • {item.registros.length} órdenes únicas • Deuda:{' '}
+                        {item.total_paginas} págs. ({item.paginas_con_texto} con texto) • {item.registros.length} órdenes únicas • Deuda:{' '}
                         <strong className="text-slate-200">${sumaDeuda.toLocaleString('es-CO')}</strong> • Mora:{' '}
                         <strong className="text-amber-300">${sumaMora.toLocaleString('es-CO')}</strong>
                       </p>
+                      {item.total_paginas > 0 && item.registros.length === 0 && (
+                        <p className="text-rose-300 mt-1">
+                          No se detectaron actas con texto legible en este PDF (revisar si es escaneado o formato distinto).
+                        </p>
+                      )}
                     </div>
                     {item.yaCargado ? (
                       <span className="inline-flex items-center gap-1 text-[11px] bg-amber-950/70 border border-amber-700 text-amber-300 px-2.5 py-1 rounded-full">
