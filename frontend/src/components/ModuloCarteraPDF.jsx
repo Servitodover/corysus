@@ -7,6 +7,7 @@ import { Upload, FileText, AlertTriangle, CheckCircle2, RefreshCw } from 'lucide
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 const RE_ACTA = /ACTA DE (?:SEGUIMIENTO\s+)?SUSPENSI[ÓO]N No:\s*(\d+)/i;
+const RE_ACTA_FLEX = /ACTA\s+DE\s+(?:SEGUIMIENTO\s+)?SUSPENS[IÍÓ]N\s*(?:No\.?|N[°º]?|#)?\s*[:\-]?\s*(\d+)/i;
 const RE_CONTRATO = /Contrato:\s*(\d+)/i;
 const RE_PRODUCTO = /Producto:\s*\|?\s*(\d+)/i;
 const RE_PERIODO = /Periodo Factura\s*\|?\s*(\d{1,2}[\s\/\-]\d{4}|\d{4}[\s\/\-]\d{1,2})/i;
@@ -22,6 +23,15 @@ function normalizarTexto(val) {
     .toUpperCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
+}
+
+function limpiarTextoPdf(raw) {
+  return String(raw || '')
+    .replace(/\u00A0/g, ' ')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function normalizarPeriodoFactura(raw) {
@@ -69,6 +79,18 @@ async function calcularSha256(buffer) {
   return hashArray.map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function construirTextoPagina(items = []) {
+  const ordenados = [...items].sort((a, b) => {
+    const ya = a?.transform?.[5] ?? 0;
+    const yb = b?.transform?.[5] ?? 0;
+    if (Math.abs(ya - yb) > 3) return yb - ya;
+    const xa = a?.transform?.[4] ?? 0;
+    const xb = b?.transform?.[4] ?? 0;
+    return xa - xb;
+  });
+  return ordenados.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim();
+}
+
 async function extraerRegistrosPdf(file) {
   const buffer = await file.arrayBuffer();
   const sha256 = await calcularSha256(buffer.slice(0));
@@ -79,21 +101,22 @@ async function extraerRegistrosPdf(file) {
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
     const content = await page.getTextContent();
-    const txt = content.items.map((it) => it.str).join(' ').replace(/\s+/g, ' ').trim();
-    if (txt.length > 0) paginasConTexto += 1;
+    const txt = construirTextoPagina(content.items);
+    const txtPlano = limpiarTextoPdf(txt);
+    if (txtPlano.length > 0) paginasConTexto += 1;
 
-    const mActa = RE_ACTA.exec(txt);
+    const mActa = RE_ACTA.exec(txt) || RE_ACTA_FLEX.exec(txtPlano);
     if (!mActa) continue;
 
     const orderId = Number(mActa[1]);
-    const mDeuda = RE_DEUDA.exec(txt);
-    const mMora = RE_MORA.exec(txt);
-    const mJur = RE_JUR.exec(txt);
-    const mInv = RE_INV.exec(txt);
-    const mFact = RE_FACT.exec(txt);
-    const mCon = RE_CONTRATO.exec(txt);
-    const mPro = RE_PRODUCTO.exec(txt);
-    const mPer = RE_PERIODO.exec(txt);
+    const mDeuda = RE_DEUDA.exec(txt) || RE_DEUDA.exec(txtPlano);
+    const mMora = RE_MORA.exec(txt) || RE_MORA.exec(txtPlano);
+    const mJur = RE_JUR.exec(txt) || RE_JUR.exec(txtPlano);
+    const mInv = RE_INV.exec(txt) || RE_INV.exec(txtPlano);
+    const mFact = RE_FACT.exec(txt) || RE_FACT.exec(txtPlano);
+    const mCon = RE_CONTRATO.exec(txt) || RE_CONTRATO.exec(txtPlano);
+    const mPro = RE_PRODUCTO.exec(txt) || RE_PRODUCTO.exec(txtPlano);
+    const mPer = RE_PERIODO.exec(txt) || RE_PERIODO.exec(txtPlano);
 
     const periodoNormalizado = mPer ? normalizarPeriodoFactura(mPer[1]) : null;
     const prev = porOrden.get(orderId);
@@ -208,6 +231,12 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
           continue;
         }
 
+        if (!item.registros || item.registros.length === 0) {
+          throw new Error(
+            `El archivo ${item.nombre_archivo} no tuvo órdenes detectadas; no se registró en el historial.`
+          );
+        }
+
         const ids = item.registros.map((r) => r.order_id);
         const ordenesZonaMap = new Map();
 
@@ -311,6 +340,10 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     }
   }
 
+  const hayRegistrosValidos =
+    Array.isArray(preview) &&
+    preview.some((item) => (!item.yaCargado || forzarDuplicado) && (item.registros?.length || 0) > 0);
+
   return (
     <div className="space-y-6">
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
@@ -369,7 +402,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               <button
                 type="button"
                 onClick={confirmarCarga}
-                disabled={procesando}
+                disabled={procesando || !hayRegistrosValidos}
                 className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
               >
                 Confirmar y cargar cartera
