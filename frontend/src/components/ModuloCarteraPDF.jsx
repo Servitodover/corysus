@@ -16,9 +16,14 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 const RE_ACTA = /ACTA DE (?:SEGUIMIENTO\s+)?SUSPENSI[ÓO]N No:\s*(\d+)/i;
 const RE_ACTA_FLEX = /ACTA\s+DE\s+(?:SEGUIMIENTO\s+)?SUSPENS[IÍÓ]N\s*(?:No\.?|N[°º]?|#)?\s*[:\-]?\s*(\d+)/i;
+const RE_VISITA_ACTA = /ACTA\s+DE\s+VISITA[\s\S]*?Nro\s*Acta\s*[:\-]?\s*(\d+)/i;
+const RE_VISITA_COD_INTERNO = /CODIGO\s+INTERNO\s*[:\-]?\s*(\d+)/i;
+const RE_VISITA_TOTAL_CARTERA = /Total\s+cartera\s*[:\-]?\s*\|?\s*\$?\s*([\d.,]+)/i;
+const RE_VISITA_CARTERA_MORA = /Cartera\s+en\s+mora\s*[:\-]?\s*\|?\s*\$?\s*([\d.,]+)/i;
+
 const RE_CONTRATO = /Contrato:\s*(\d+)/i;
 const RE_PRODUCTO = /Producto:\s*\|?\s*(\d+)/i;
-const RE_PERIODO = /Periodo Factura\s*\|?\s*(\d{1,2}[\s\/\-]\d{4}|\d{4}[\s\/\-]\d{1,2})/i;
+const RE_PERIODO = /Periodo(?:\s+de)?\s+Factura\s*\|?\s*(\d{1,2}[\s\/\-]\d{4}|\d{4}[\s\/\-]\d{1,2})/i;
 const RE_DEUDA = /Valor deuda:\s*\|?\s*\$?\s*([\d,\.]+)/i;
 const RE_MORA = /Saldo en mora\s*:\s*\|?\s*\$?\s*([\d,\.]+)/i;
 const RE_JUR = /C\.\s*Cobro Juridico\s*:\s*\|?\s*\$?\s*([\d,\.]*)/i;
@@ -59,26 +64,52 @@ function normalizarPeriodoFactura(raw) {
 function esSuspensionOSeguimiento(orden) {
   const txt = `${normalizarTexto(orden?.actividad_folio)} ${normalizarTexto(orden?.actividad_desc)}`;
   if (txt.includes('RECONEX') || txt.includes('RECO')) return false;
-  return txt.includes('SUSPEN') || txt.includes('SEGUIM');
+  return txt.includes('SUSPEN') || txt.includes('SEGUIM') || txt.includes('VISITA');
 }
 
 function parseCop(raw) {
-  if (!raw) return null;
-  let s = String(raw).replace(/[^\d,\.]/g, '').trim();
+  if (raw === null || raw === undefined) return null;
+  let s = String(raw).replace(/[^\d,.-]/g, '').trim();
   if (!s) return null;
+
   if (s.includes(',') && s.includes('.')) {
-    s = s.replace(/\./g, '').replace(',', '.');
+    const lastComma = s.lastIndexOf(',');
+    const lastDot = s.lastIndexOf('.');
+    if (lastComma > lastDot) {
+      s = s.replace(/\./g, '').replace(',', '.');
+    } else {
+      s = s.replace(/,/g, '');
+    }
   } else if (s.includes(',')) {
     const parts = s.split(',');
-    s = parts[parts.length - 1].length === 3 ? s.replace(/,/g, '') : s.replace(',', '.');
+    const decPart = parts[parts.length - 1];
+    if (parts.length === 2 && decPart.length !== 3) {
+      s = `${parts[0].replace(/\./g, '')}.${decPart}`;
+    } else if (decPart.length === 3 && parts.length === 2 && Number(parts[0]) < 1000) {
+      s = `${parts[0]}.${decPart}`;
+    } else {
+      s = s.replace(/,/g, '');
+    }
   } else if (s.includes('.')) {
     const parts = s.split('.');
     if (parts.length > 2 || parts[parts.length - 1].length === 3) {
       s = s.replace(/\./g, '');
     }
   }
+
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
+}
+
+function obtenerTimestampOrden(orden) {
+  const raw =
+    orden?.fecha_legalizacion ||
+    orden?.fecha_cambio_estado ||
+    orden?.final_ejecucion ||
+    orden?.fecha_asignacion;
+  if (!raw) return 0;
+  const t = new Date(raw).getTime();
+  return Number.isNaN(t) ? 0 : t;
 }
 
 async function calcularSha256(buffer) {
@@ -114,16 +145,25 @@ async function extraerRegistrosPdf(file) {
     if (txtPlano.length > 0) paginasConTexto += 1;
 
     const mActa = RE_ACTA.exec(txt) || RE_ACTA_FLEX.exec(txtPlano);
-    if (!mActa) continue;
+    const mVisita = !mActa ? RE_VISITA_ACTA.exec(txtPlano) : null;
+    if (!mActa && !mVisita) continue;
 
-    const orderId = Number(mActa[1]);
-    const mDeuda = RE_DEUDA.exec(txt) || RE_DEUDA.exec(txtPlano);
-    const mMora = RE_MORA.exec(txt) || RE_MORA.exec(txtPlano);
+    const esVisita = Boolean(mVisita);
+    const orderId = Number((mActa || mVisita)[1]);
+
+    const mDeuda = esVisita
+      ? RE_VISITA_TOTAL_CARTERA.exec(txtPlano)
+      : RE_DEUDA.exec(txt) || RE_DEUDA.exec(txtPlano);
+    const mMora = esVisita
+      ? RE_VISITA_CARTERA_MORA.exec(txtPlano)
+      : RE_MORA.exec(txt) || RE_MORA.exec(txtPlano);
     const mJur = RE_JUR.exec(txt) || RE_JUR.exec(txtPlano);
     const mInv = RE_INV.exec(txt) || RE_INV.exec(txtPlano);
     const mFact = RE_FACT.exec(txt) || RE_FACT.exec(txtPlano);
     const mCon = RE_CONTRATO.exec(txt) || RE_CONTRATO.exec(txtPlano);
-    const mPro = RE_PRODUCTO.exec(txt) || RE_PRODUCTO.exec(txtPlano);
+    const mPro = esVisita
+      ? RE_VISITA_COD_INTERNO.exec(txtPlano)
+      : RE_PRODUCTO.exec(txt) || RE_PRODUCTO.exec(txtPlano);
     const mPer = RE_PERIODO.exec(txt) || RE_PERIODO.exec(txtPlano);
 
     const periodoNormalizado = mPer ? normalizarPeriodoFactura(mPer[1]) : null;
@@ -134,11 +174,13 @@ async function extraerRegistrosPdf(file) {
     const jurVal = mJur ? parseCop(mJur[1]) || 0 : 0;
     const invVal = mInv ? parseCop(mInv[1]) || 0 : 0;
     const factVal = mFact ? Number(mFact[1]) : null;
+    const productoVal = mPro ? Number(mPro[1]) : null;
 
     porOrden.set(orderId, {
       order_id: orderId,
-      contrato: mCon ? Number(mCon[1]) : prev?.contrato ?? null,
-      producto: mPro ? Number(mPro[1]) : prev?.producto ?? null,
+      tipo_acta: esVisita ? 'VISITA' : 'SUSPENSION_SEGUIMIENTO',
+      contrato: mCon ? Number(mCon[1]) : productoVal ?? prev?.contrato ?? null,
+      producto: productoVal ?? prev?.producto ?? null,
       periodo_factura: periodoNormalizado || prev?.periodo_factura || null,
       valor_deuda: deudaVal !== null ? deudaVal : prev?.valor_deuda ?? null,
       saldo_mora: moraVal !== null ? moraVal : prev?.saldo_mora ?? null,
@@ -148,12 +190,16 @@ async function extraerRegistrosPdf(file) {
     });
   }
 
+  const registros = Array.from(porOrden.values());
+  const sinPeriodo = registros.filter((r) => !normalizarPeriodoFactura(r.periodo_factura)).length;
+
   return {
     nombre_archivo: file.name,
     archivo_sha256: sha256,
     total_paginas: pdf.numPages,
     paginas_con_texto: paginasConTexto,
-    registros: Array.from(porOrden.values())
+    sin_periodo: sinPeriodo,
+    registros
   };
 }
 
@@ -247,6 +293,64 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     }
   }
 
+  async function limpiarCarteraOrdenesAnteriores(zonaId, reg, ordenBd, ahoraIso) {
+    const codigoProducto = reg.producto ?? ordenBd?.producto ?? null;
+    const codigoContrato = reg.contrato ?? ordenBd?.contrato ?? null;
+    const periodoClave = normalizarPeriodoFactura(reg.periodo_factura || ordenBd?.periodo_factura);
+
+    if (!periodoClave || (!codigoProducto && !codigoContrato)) return 0;
+
+    let query = supabase
+      .from('ordenes_operativas')
+      .select(
+        'order_id, actividad_folio, actividad_desc, periodo_factura, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+      )
+      .eq('zona_id', zonaId);
+
+    if (codigoProducto !== null) {
+      query = query.eq('producto', codigoProducto);
+    } else {
+      query = query.eq('contrato', codigoContrato);
+    }
+
+    const { data: candidatas, error: errCand } = await query;
+    if (errCand) throw errCand;
+
+    const tsActual = obtenerTimestampOrden(ordenBd);
+
+    const idsLimpiar = (candidatas || [])
+      .filter((o) => {
+        if (Number(o.order_id) === Number(reg.order_id)) return false;
+        if (!esSuspensionOSeguimiento(o)) return false;
+        if (normalizarPeriodoFactura(o.periodo_factura) !== periodoClave) return false;
+
+        const tsCand = obtenerTimestampOrden(o);
+        if (tsActual > 0 && tsCand > 0) {
+          return tsCand < tsActual || (tsCand === tsActual && Number(o.order_id) < Number(reg.order_id));
+        }
+        return Number(o.order_id) < Number(reg.order_id);
+      })
+      .map((o) => Number(o.order_id));
+
+    if (idsLimpiar.length === 0) return 0;
+
+    const { error: errZero } = await supabase
+      .from('ordenes_operativas')
+      .update({
+        valor_deuda: 0,
+        saldo_mora: 0,
+        cobro_juridico: 0,
+        investigacion: 0,
+        facturas_deuda: 0,
+        cartera_actualizada_en: ahoraIso
+      })
+      .eq('zona_id', zonaId)
+      .in('order_id', idsLimpiar);
+
+    if (errZero) throw errZero;
+    return idsLimpiar.length;
+  }
+
   async function confirmarCarga() {
     if (!preview || preview.length === 0 || !zonaActiva?.zona_id) return;
     setProcesando(true);
@@ -255,14 +359,21 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
 
     try {
       let totalActualizadas = 0;
+      let totalLimpiadas = 0;
       let totalNoEncontradas = 0;
       let totalSinMatchZona = 0;
+      let totalSinPeriodo = 0;
       let archivosOmitidos = 0;
+      let archivosReprocesados = 0;
 
       for (const item of preview) {
         if (item.yaCargado && !forzarDuplicado) {
           archivosOmitidos += 1;
           continue;
+        }
+
+        if (item.yaCargado && forzarDuplicado) {
+          archivosReprocesados += 1;
         }
 
         if (!item.registros || item.registros.length === 0) {
@@ -278,7 +389,9 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
           const chunk = ids.slice(i, i + 500);
           const { data: rows, error: errQ } = await supabase
             .from('ordenes_operativas')
-            .select('order_id, actividad_folio, actividad_desc')
+            .select(
+              'order_id, producto, contrato, periodo_factura, actividad_folio, actividad_desc, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+            )
             .eq('zona_id', zonaActiva.zona_id)
             .in('order_id', chunk);
           if (errQ) throw errQ;
@@ -286,14 +399,19 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
         }
 
         let actualizadas = 0;
+        let limpiadas = 0;
         let noEncontradas = 0;
         let sinMatchZona = 0;
         const detalles = [];
+        const ahoraIso = new Date().toISOString();
 
         for (const reg of item.registros) {
           const ordenBd = ordenesZonaMap.get(reg.order_id);
           if (!ordenBd) sinMatchZona += 1;
           const aplica = ordenBd && esSuspensionOSeguimiento(ordenBd);
+
+          const periodoEfectivo = normalizarPeriodoFactura(reg.periodo_factura || ordenBd?.periodo_factura);
+          if (aplica && !periodoEfectivo) totalSinPeriodo += 1;
 
           if (aplica) {
             const payloadUpdate = {
@@ -301,7 +419,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               investigacion: reg.investigacion,
               facturas_deuda: reg.facturas_deuda,
               acta_cedenar_origen: item.nombre_archivo,
-              cartera_actualizada_en: new Date().toISOString()
+              cartera_actualizada_en: ahoraIso
             };
             if (reg.valor_deuda !== null) payloadUpdate.valor_deuda = reg.valor_deuda;
             if (reg.saldo_mora !== null) payloadUpdate.saldo_mora = reg.saldo_mora;
@@ -314,16 +432,29 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               .eq('order_id', reg.order_id);
             if (errUpd) throw errUpd;
             actualizadas += 1;
+
+            limpiadas += await limpiarCarteraOrdenesAnteriores(
+              zonaActiva.zona_id,
+              reg,
+              ordenBd,
+              ahoraIso
+            );
           } else {
             noEncontradas += 1;
           }
 
+          const { tipo_acta: _tipoActa, ...detalleBase } = reg;
           detalles.push({
-            ...reg,
+            ...detalleBase,
             zona_id: zonaActiva.zona_id,
             encontrada_en_ordenes: Boolean(aplica)
           });
         }
+
+        const nombreHistorial =
+          item.yaCargado && forzarDuplicado
+            ? `${item.nombre_archivo} [REPROCESADO]`
+            : item.nombre_archivo;
 
         const { data: imp, error: errImp } = await supabase
           .from('importaciones_cartera_pdf')
@@ -331,7 +462,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
             {
               empresa_id: zonaActiva.empresa_id,
               zona_id: zonaActiva.zona_id,
-              nombre_archivo: item.nombre_archivo,
+              nombre_archivo: nombreHistorial,
               archivo_sha256: item.archivo_sha256,
               total_paginas: item.total_paginas,
               ordenes_detectadas: item.registros.length,
@@ -357,12 +488,13 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
         }
 
         totalActualizadas += actualizadas;
+        totalLimpiadas += limpiadas;
         totalNoEncontradas += noEncontradas;
         totalSinMatchZona += sinMatchZona;
       }
 
       setMensaje(
-        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalNoEncontradas} no encontradas/no aplican (${totalSinMatchZona} sin match en esta zona), ${archivosOmitidos} archivo(s) duplicado(s) omitido(s).`
+        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalLimpiadas} anterior(es) puestas en 0 por consolidación, ${totalNoEncontradas} no encontradas/no aplican (${totalSinMatchZona} sin match en esta zona), ${totalSinPeriodo} sin período, ${archivosReprocesados} reprocesado(s), ${archivosOmitidos} duplicado(s) omitido(s).`
       );
       setPreview(null);
       setPaginaActual(1);
@@ -393,7 +525,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               Captura de Cartera desde Actas PDF — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              Sube uno o varios PDFs de actas de suspensión o seguimiento de CEDENAR. Valida por SHA-256 y actualiza cartera en órdenes de <strong>Suspensión / Seguimiento</strong> sin sobrescribir con nulos.
+              Sube PDFs de suspensión, seguimiento o actas de visita de CEDENAR. Valida por SHA-256, consolida cartera en la última orden del período y pone en 0 las órdenes anteriores.
             </p>
           </div>
 
@@ -456,9 +588,12 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
                     <div>
                       <p className="font-semibold text-white">{item.nombre_archivo}</p>
                       <p className="text-slate-400">
-                        {item.total_paginas} págs. ({item.paginas_con_texto} con texto) • {item.registros.length} órdenes únicas • Deuda:{' '}
-                        <strong className="text-slate-200">${sumaDeuda.toLocaleString('es-CO')}</strong> • Mora:{' '}
+                        {item.total_paginas} págs. ({item.paginas_con_texto} con texto) • {item.registros.length} órdenes únicas • Total cartera:{' '}
+                        <strong className="text-slate-200">${sumaDeuda.toLocaleString('es-CO')}</strong> • Cartera en mora:{' '}
                         <strong className="text-amber-300">${sumaMora.toLocaleString('es-CO')}</strong>
+                        {item.sin_periodo > 0 && (
+                          <span className="text-amber-300"> • {item.sin_periodo} sin período</span>
+                        )}
                       </p>
                       {item.total_paginas > 0 && item.registros.length === 0 && (
                         <p className="text-rose-300 mt-1">
@@ -578,4 +713,3 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     </div>
   );
 }
-

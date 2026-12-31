@@ -7,14 +7,80 @@ import {
   UserCheck,
   Users,
   Wallet,
-  Percent
+  Percent,
+  RotateCcw
 } from 'lucide-react';
+
+const BOGOTA_TZ = 'America/Bogota';
 
 const formatoCOP = new Intl.NumberFormat('es-CO', {
   style: 'currency',
   currency: 'COP',
   maximumFractionDigits: 0
 });
+
+function obtenerHoyBogota() {
+  const partes = new Intl.DateTimeFormat('es-CO', {
+    timeZone: BOGOTA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const anio = partes.find((p) => p.type === 'year')?.value || '2026';
+  const mes = partes.find((p) => p.type === 'month')?.value || '12';
+  const dia = partes.find((p) => p.type === 'day')?.value || '31';
+  return { anio, mes, dia };
+}
+
+function normalizarPeriodoMmYyyy(raw) {
+  if (!raw) return '';
+  const limpio = String(raw).trim().replace(/\s+/g, ' ');
+  const mMesAnio = /^(\d{1,2})[\s\/\-](\d{4})$/.exec(limpio);
+  if (mMesAnio) return `${mMesAnio[1].padStart(2, '0')} ${mMesAnio[2]}`;
+  const mAnioMes = /^(\d{4})[\s\/\-](\d{1,2})$/.exec(limpio);
+  if (mAnioMes) return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
+  return limpio.toUpperCase();
+}
+
+function compararPeriodoDesc(a, b) {
+  const parse = (p) => {
+    const m = /^(\d{2})\s+(\d{4})$/.exec(String(p || '').trim());
+    return m ? Number(m[2]) * 100 + Number(m[1]) : -1;
+  };
+  const va = parse(a);
+  const vb = parse(b);
+  if (va !== vb) return vb - va;
+  return String(b || '').localeCompare(String(a || ''), 'es');
+}
+
+function fechaEnBogotaYmd(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  const matchIso = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (matchIso && !s.includes('T') && !s.includes('+') && !s.includes('Z')) {
+    return matchIso[1];
+  }
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  const partes = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BOGOTA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(d);
+  const y = partes.find((p) => p.type === 'year')?.value;
+  const m = partes.find((p) => p.type === 'month')?.value;
+  const day = partes.find((p) => p.type === 'day')?.value;
+  return y && m && day ? `${y}-${m}-${day}` : '';
+}
+
+function obtenerPeriodoPagoMmYyyy(o) {
+  const raw = o?.fecha_pago || o?.fecha_aplicacion;
+  const ymd = fechaEnBogotaYmd(raw);
+  if (!ymd) return '';
+  const [yyyy, mm] = ymd.split('-');
+  return `${mm} ${yyyy}`;
+}
 
 function normalizarTexto(val) {
   return String(val || '')
@@ -42,7 +108,13 @@ function clasificarTipoOrden(o) {
   const desc = normalizarTexto(o?.actividad_desc);
   const combinado = `${folio} ${desc}`;
 
-  if (combinado.includes('RECONEX')) return 'RECONEXION';
+  if (
+    folio.includes('RECO') ||
+    desc.includes('RECO') ||
+    combinado.includes('RECONEX')
+  ) {
+    return 'RECONEXION';
+  }
   if (combinado.includes('VISITA') || combinado.includes('RECUPE')) return 'VISITA';
   if (combinado.includes('SEGUIM')) return 'SEGUIMIENTO';
   if (combinado.includes('SUSPEN')) return 'SUSPENSION';
@@ -61,31 +133,17 @@ function obtenerTimestampOrden(o) {
 }
 
 function obtenerPeriodoMes(o) {
-  const per = String(o?.periodo_factura || '').trim();
-  if (per) {
-    const limpio = per.replace(/\s+/g, '-');
-    if (/^\d{1,2}-\d{4}$/.test(limpio)) {
-      const [mm, yyyy] = limpio.split('-');
-      return `${yyyy}-${mm.padStart(2, '0')}`;
-    }
-    if (/^\d{4}-\d{1,2}$/.test(limpio)) {
-      const [yyyy, mm] = limpio.split('-');
-      return `${yyyy}-${mm.padStart(2, '0')}`;
-    }
-    return limpio.toUpperCase();
-  }
+  const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
+  if (per) return per.replace(/\s+/g, '-');
 
-  const raw =
+  const ymd = fechaEnBogotaYmd(
     o?.fecha_legalizacion ||
-    o?.final_ejecucion ||
-    o?.fecha_cambio_estado ||
-    o?.fecha_asignacion;
-  if (!raw) return 'SIN-PERIODO';
-
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return 'SIN-PERIODO';
-  const yyyy = d.getUTCFullYear();
-  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      o?.final_ejecucion ||
+      o?.fecha_cambio_estado ||
+      o?.fecha_asignacion
+  );
+  if (!ymd) return 'SIN-PERIODO';
+  const [yyyy, mm] = ymd.split('-');
   return `${yyyy}-${mm}`;
 }
 
@@ -122,23 +180,27 @@ function claseSemaforo(pct) {
 }
 
 function extraerValoresBrutos(o) {
-  const pago = Number(o?.valor_pago) || 0;
-  const financiado = Number(o?.valor_financiado) || 0;
-  const recuperado =
-    o?.cartera_recuperada !== undefined && o?.cartera_recuperada !== null
-      ? Number(o.cartera_recuperada) || 0
-      : pago + financiado;
-  const deuda = Number(o?.valor_deuda) || 0;
-  const mora = Number(o?.saldo_mora) || 0;
+  const esRec = clasificarTipoOrden(o) === 'RECONEXION';
+  const pago = esRec ? 0 : Number(o?.valor_pago) || 0;
+  const financiado = esRec ? 0 : Number(o?.valor_financiado) || 0;
+  const recuperado = pago + financiado;
+  const deuda = esRec ? 0 : Number(o?.valor_deuda) || 0;
+  const mora = esRec ? 0 : Number(o?.saldo_mora) || 0;
   const tieneCartera =
-    (o?.valor_deuda !== undefined && o?.valor_deuda !== null) ||
-    (o?.saldo_mora !== undefined && o?.saldo_mora !== null);
+    !esRec &&
+    ((o?.valor_deuda !== undefined && o?.valor_deuda !== null) ||
+      (o?.saldo_mora !== undefined && o?.saldo_mora !== null));
 
   return { pago, financiado, recuperado, deuda, mora, tieneCartera };
 }
 
 export default function DashboardCartera({ ordenes = [], zonaActiva }) {
+  const hoyBogota = useMemo(() => obtenerHoyBogota(), []);
+  const periodoActual = `${hoyBogota.mes} ${hoyBogota.anio}`;
+
   const [agruparPor, setAgruparPor] = useState('DESUNIDAD');
+  const [filtroPeriodo, setFiltroPeriodo] = useState(periodoActual);
+  const [filtroContrato, setFiltroContrato] = useState('TODOS');
   const [filtroResponsable, setFiltroResponsable] = useState('TODOS');
   const [actividadSel, setActividadSel] = useState('TODAS');
   const [desde, setDesde] = useState('');
@@ -147,6 +209,15 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
   useEffect(() => {
     setFiltroResponsable('TODOS');
   }, [agruparPor]);
+
+  useEffect(() => {
+    setFiltroPeriodo(periodoActual);
+    setFiltroContrato('TODOS');
+    setFiltroResponsable('TODOS');
+    setActividadSel('TODAS');
+    setDesde('');
+    setHasta('');
+  }, [zonaActiva?.zona_id, periodoActual]);
 
   const totalAnuladas = useMemo(
     () => ordenes.filter((o) => esOrdenAnulada(o)).length,
@@ -158,7 +229,28 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     [ordenes]
   );
 
-  // Resuelve qué orden recibe tanto CARTERA (deuda/mora) como RECUPERACIÓN (pago/financiación):
+  const periodosDisponibles = useMemo(() => {
+    const set = new Set([periodoActual]);
+    for (const o of ordenesActivas) {
+      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perPag = obtenerPeriodoPagoMmYyyy(o);
+      if (perCar) set.add(perCar);
+      if (perPag) set.add(perPag);
+    }
+    return ['TODOS', ...Array.from(set).sort(compararPeriodoDesc)];
+  }, [ordenesActivas, periodoActual]);
+
+  const contratosDisponibles = useMemo(() => {
+    const set = new Set();
+    for (const o of ordenesActivas) {
+      if (o?.contrato !== null && o?.contrato !== undefined && String(o.contrato).trim() !== '') {
+        set.add(String(o.contrato).trim());
+      }
+    }
+    return ['TODOS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))];
+  }, [ordenesActivas]);
+
+  // Resuelve qué orden recibe CARTERA (por periodo_factura) y RECUPERACIÓN (por fecha_pago/aplicacion):
   // - Reconexiones nunca suman pago, financiación ni cartera.
   // - Entre SUSPENSION y SEGUIMIENTO del mismo zona + producto + período/mes,
   //   solo la última acción (priorizando SEGUIMIENTO en empate) concentra los valores.
@@ -211,7 +303,6 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         const ganadora = suspYSeg[0];
         let maxPago = 0;
         let maxFin = 0;
-        let maxRec = 0;
         let maxDeuda = 0;
         let maxMora = 0;
         let tieneCartera = false;
@@ -220,7 +311,6 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           const v = extraerValoresBrutos(item.o);
           if (v.pago > maxPago) maxPago = v.pago;
           if (v.financiado > maxFin) maxFin = v.financiado;
-          if (v.recuperado > maxRec) maxRec = v.recuperado;
           if (v.deuda > maxDeuda) maxDeuda = v.deuda;
           if (v.mora > maxMora) maxMora = v.mora;
           if (v.tieneCartera) tieneCartera = true;
@@ -229,7 +319,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         efectivo.set(ganadora.idOrden, {
           pago: maxPago,
           financiado: maxFin,
-          recuperado: maxRec > 0 ? maxRec : maxPago + maxFin,
+          recuperado: maxPago + maxFin,
           deuda: maxDeuda,
           mora: maxMora,
           tieneCartera
@@ -266,21 +356,32 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
   }, [ordenesActivas, agruparPor]);
 
   const rankingResponsables = useMemo(() => {
-    const tDesde = desde ? new Date(`${desde}T00:00:00-05:00`).getTime() : null;
-    const tHasta = hasta ? new Date(`${hasta}T23:59:59.999-05:00`).getTime() : null;
-
     const filtradas = ordenesActivas.filter((o) => {
       if (actividadSel !== 'TODAS' && (o.actividad_folio || '').trim() !== actividadSel) {
+        return false;
+      }
+      if (filtroContrato !== 'TODOS' && String(o?.contrato || '').trim() !== filtroContrato) {
         return false;
       }
       if (filtroResponsable !== 'TODOS') {
         const clave = obtenerClaveAgrupacion(o, agruparPor);
         if (clave !== filtroResponsable) return false;
       }
-      const refFecha = o.fecha_legalizacion || o.fecha_asignacion;
-      const tRef = refFecha ? new Date(refFecha).getTime() : null;
-      if (tDesde !== null && (tRef === null || tRef < tDesde)) return false;
-      if (tHasta !== null && (tRef === null || tRef > tHasta)) return false;
+
+      if (filtroPeriodo !== 'TODOS') {
+        const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+        const perPag = obtenerPeriodoPagoMmYyyy(o);
+        const pago = clasificarTipoOrden(o) === 'RECONEXION' ? 0 : Number(o?.valor_pago) || 0;
+        const coincideCartera = perCar === filtroPeriodo;
+        const coincidePago = perPag === filtroPeriodo && pago > 0;
+        if (!coincideCartera && !coincidePago) return false;
+      } else {
+        const ymd = fechaEnBogotaYmd(o.fecha_legalizacion || o.fecha_asignacion);
+        if (!ymd && (desde || hasta)) return false;
+        if (desde && ymd < desde) return false;
+        if (hasta && ymd > hasta) return false;
+      }
+
       return true;
     });
 
@@ -303,6 +404,17 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         mora: 0,
         tieneCartera: false
       };
+
+      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perPag = obtenerPeriodoPagoMmYyyy(o);
+      const incluirCartera = filtroPeriodo === 'TODOS' || perCar === filtroPeriodo;
+      const incluirPago = filtroPeriodo === 'TODOS' || perPag === filtroPeriodo;
+
+      const deudaEf = incluirCartera ? efectivo.deuda : 0;
+      const moraEf = incluirCartera ? efectivo.mora : 0;
+      const finEf = incluirCartera ? efectivo.financiado : 0;
+      const pagoEf = incluirPago ? efectivo.pago : 0;
+      const recEf = pagoEf + finEf;
 
       if (!porResponsable.has(clave)) {
         porResponsable.set(clave, {
@@ -328,13 +440,13 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         acc.secundarios.add(referenciaSecundaria);
       }
       acc.ordenes += 1;
-      if (efectivo.tieneCartera) acc.ordenesConCartera += 1;
-      if (efectivo.recuperado > 0) acc.ordenesRecuperadas += 1;
-      acc.deuda += efectivo.deuda;
-      acc.mora += efectivo.mora;
-      acc.pagos += efectivo.pago;
-      acc.financiado += efectivo.financiado;
-      acc.recuperado += efectivo.recuperado;
+      if (incluirCartera && efectivo.tieneCartera) acc.ordenesConCartera += 1;
+      if (recEf > 0) acc.ordenesRecuperadas += 1;
+      acc.deuda += deudaEf;
+      acc.mora += moraEf;
+      acc.pagos += pagoEf;
+      acc.financiado += finEf;
+      acc.recuperado += recEf;
     });
 
     return Array.from(porResponsable.values())
@@ -345,7 +457,17 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         pctRecuperacion: calcularPctRecuperacion(item.recuperado, item.deuda, item.mora)
       }))
       .sort((a, b) => b.recuperado - a.recuperado);
-  }, [ordenesActivas, agruparPor, filtroResponsable, actividadSel, desde, hasta, mapaEfectivoPorOrden]);
+  }, [
+    ordenesActivas,
+    agruparPor,
+    filtroContrato,
+    filtroResponsable,
+    actividadSel,
+    filtroPeriodo,
+    desde,
+    hasta,
+    mapaEfectivoPorOrden
+  ]);
 
   const totales = useMemo(() => {
     const acc = rankingResponsables.reduce(
@@ -395,12 +517,57 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               Recuperación de Cartera por {etiquetaSingular} — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-slate-400">
-              Cartera PDF vs. Pagos + Financiaciones por mes (última acción entre Suspensión/Seguimiento + Visitas, sin reconexiones) • Con cartera: {totales.ordenesConCartera}/{totales.ordenes} • Excluidas: {totalAnuladas} anuladas
+              Período: <strong className="text-slate-200">{filtroPeriodo}</strong> • Contrato:{' '}
+              <strong className="text-slate-200">{filtroContrato}</strong> • Cartera por período vs. Pagos por fecha_pago + Financiaciones • Con cartera: {totales.ordenesConCartera}/{totales.ordenes} • Excluidas: {totalAnuladas} anuladas
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => {
+              setFiltroPeriodo(periodoActual);
+              setFiltroContrato('TODOS');
+              setFiltroResponsable('TODOS');
+              setActividadSel('TODAS');
+              setDesde('');
+              setHasta('');
+            }}
+            className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 cursor-pointer"
+          >
+            <RotateCcw size={13} /> Período actual ({periodoActual})
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 pt-2 border-t border-slate-800/80">
+          <div>
+            <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
+            <select
+              value={filtroPeriodo}
+              onChange={(e) => setFiltroPeriodo(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+            >
+              {periodosDisponibles.map((per) => (
+                <option key={per} value={per}>
+                  {per === 'TODOS' ? 'Todos los períodos' : per}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">Contrato</label>
+            <select
+              value={filtroContrato}
+              onChange={(e) => setFiltroContrato(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+            >
+              {contratosDisponibles.map((c) => (
+                <option key={c} value={c}>
+                  {c === 'TODOS' ? 'Todos' : c}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div>
             <label className="block text-slate-400 mb-1 flex items-center gap-1">
               <UserCheck size={12} /> Agrupar por
@@ -453,8 +620,9 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
             <input
               type="date"
               value={desde}
+              disabled={filtroPeriodo !== 'TODOS'}
               onChange={(e) => setDesde(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             />
           </div>
 
@@ -463,8 +631,9 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
             <input
               type="date"
               value={hasta}
+              disabled={filtroPeriodo !== 'TODOS'}
               onChange={(e) => setHasta(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             />
           </div>
         </div>
@@ -473,7 +642,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-            <span>Valor Deuda (Cartera)</span>
+            <span>Valor Deuda ({filtroPeriodo})</span>
             <Wallet size={16} className="text-amber-400" />
           </div>
           <p className="text-lg font-bold text-amber-300 font-mono">
@@ -516,7 +685,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           <p className="text-xl font-bold text-blue-400 font-mono">
             {formatoCOP.format(totales.pagos)}
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">Recaudos registrados</p>
+          <p className="text-[11px] text-slate-400 mt-1">Por fecha_pago</p>
         </div>
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -667,4 +836,3 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     </div>
   );
 }
-

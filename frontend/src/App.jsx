@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 
 const SUPERADMIN_EMAIL = 'edgardogcz@gmail.com';
+const BOGOTA_TZ = 'America/Bogota';
 
 const formatoCOP = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -45,6 +46,7 @@ const formatoCOP = new Intl.NumberFormat('es-CO', {
 const COLUMNAS_ORDENES = [
   { key: 'order_id', label: 'Orden', tipo: 'number' },
   { key: 'contrato', label: 'Contrato', tipo: 'number' },
+  { key: 'periodo_factura', label: 'Período', tipo: 'string' },
   { key: 'direccion', label: 'Dirección', tipo: 'string' },
   { key: 'zona_geografica', label: 'Zona Geográfica', tipo: 'string' },
   { key: 'desunidad', label: 'Cuadrilla', tipo: 'string' },
@@ -55,9 +57,42 @@ const COLUMNAS_ORDENES = [
   { key: 'valor_deuda', label: 'Valor Deuda', tipo: 'number' },
   { key: 'saldo_mora', label: 'Saldo en Mora', tipo: 'number' },
   { key: 'valor_pago', label: 'Valor Pago', tipo: 'number' },
+  { key: 'fecha_pago', label: 'Fecha Pago', tipo: 'date' },
   { key: 'fecha_asignacion', label: 'Asignación', tipo: 'date' },
   { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
 ];
+
+function obtenerPeriodoActualBogota() {
+  const partes = new Intl.DateTimeFormat('es-CO', {
+    timeZone: BOGOTA_TZ,
+    month: '2-digit',
+    year: 'numeric'
+  }).formatToParts(new Date());
+  const mes = partes.find((p) => p.type === 'month')?.value || '12';
+  const anio = partes.find((p) => p.type === 'year')?.value || '2026';
+  return `${mes} ${anio}`;
+}
+
+function normalizarPeriodoMmYyyy(raw) {
+  if (!raw) return '';
+  const limpio = String(raw).trim().replace(/\s+/g, ' ');
+  const mMesAnio = /^(\d{1,2})[\s\/\-](\d{4})$/.exec(limpio);
+  if (mMesAnio) return `${mMesAnio[1].padStart(2, '0')} ${mMesAnio[2]}`;
+  const mAnioMes = /^(\d{4})[\s\/\-](\d{1,2})$/.exec(limpio);
+  if (mAnioMes) return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
+  return limpio.toUpperCase();
+}
+
+function compararPeriodoDesc(a, b) {
+  const parse = (p) => {
+    const m = /^(\d{2})\s+(\d{4})$/.exec(String(p || '').trim());
+    return m ? Number(m[2]) * 100 + Number(m[1]) : -1;
+  };
+  const va = parse(a);
+  const vb = parse(b);
+  if (va !== vb) return vb - va;
+  return String(b || '').localeCompare(String(a || ''), 'es');
+}
 
 function normalizarTexto(val) {
   return String(val || '')
@@ -67,16 +102,24 @@ function normalizarTexto(val) {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+function esReconexionOrden(o) {
+  const folio = normalizarTexto(o?.actividad_folio);
+  const desc = normalizarTexto(o?.actividad_desc);
+  return (
+    folio.includes('RECO') ||
+    desc.includes('RECO') ||
+    folio.includes('RECONEX') ||
+    desc.includes('RECONEX')
+  );
+}
+
 function esOrdenSuspensionOVisita(o) {
   const est = normalizarTexto(o?.estado_orden);
   const cau = normalizarTexto(o?.estado_causal);
   if (est.includes('ANUL') || cau.includes('ANULAD')) return false;
+  if (esReconexionOrden(o)) return false;
 
-  const folio = normalizarTexto(o?.actividad_folio);
-  const desc = normalizarTexto(o?.actividad_desc);
-  const combinado = `${folio} ${desc}`;
-
-  if (combinado.includes('RECONEX')) return false;
+  const combinado = `${normalizarTexto(o?.actividad_folio)} ${normalizarTexto(o?.actividad_desc)}`;
   return (
     combinado.includes('SUSPEN') ||
     combinado.includes('SEGUIM') ||
@@ -108,6 +151,8 @@ function agruparConteosOrdenes(lista, selector) {
 }
 
 export default function App() {
+  const periodoActual = useMemo(() => obtenerPeriodoActualBogota(), []);
+
   const [session, setSession] = useState(null);
   const [contexto, setContexto] = useState(null);
   const [zonaActiva, setZonaActiva] = useState(null);
@@ -121,6 +166,8 @@ export default function App() {
   const [alertasReconexion, setAlertasReconexion] = useState([]);
 
   const [filtroTexto, setFiltroTexto] = useState('');
+  const [filtroPeriodo, setFiltroPeriodo] = useState(() => obtenerPeriodoActualBogota());
+  const [filtroContrato, setFiltroContrato] = useState('TODOS');
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
   const [filtroTecnico, setFiltroTecnico] = useState('TODOS');
   const [filtroZonaGeo, setFiltroZonaGeo] = useState('TODAS');
@@ -209,9 +256,11 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!zonaActiva) return;
+    if (!zonaActiva?.zona_id) return;
+    setFiltroPeriodo(periodoActual);
+    setFiltroContrato('TODOS');
     cargarDatosZona(zonaActiva.zona_id);
-  }, [zonaActiva]);
+  }, [zonaActiva?.zona_id, periodoActual]);
 
   async function cargarTodasOrdenesZona(zonaId) {
     const todas = [];
@@ -242,6 +291,7 @@ export default function App() {
   }
 
   async function cargarDatosZona(zonaId) {
+    if (!zonaId) return;
     setCargandoDatos(true);
     try {
       const [resOrdenes, resCount, resAlertas] = await Promise.allSettled([
@@ -291,6 +341,25 @@ export default function App() {
     [ordenes]
   );
 
+  const opcionesPeriodo = useMemo(() => {
+    const set = new Set([periodoActual]);
+    for (const o of ordenes) {
+      const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      if (per) set.add(per);
+    }
+    return ['TODAS', ...Array.from(set).sort(compararPeriodoDesc)];
+  }, [ordenes, periodoActual]);
+
+  const opcionesContrato = useMemo(() => {
+    const set = new Set();
+    for (const o of ordenes) {
+      if (o?.contrato !== null && o?.contrato !== undefined && String(o.contrato).trim() !== '') {
+        set.add(String(o.contrato).trim());
+      }
+    }
+    return ['TODOS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))];
+  }, [ordenes]);
+
   const opcionesCuadrilla = useMemo(() => {
     const valores = new Set(
       ordenes.map((o) => (o.desunidad || '').trim()).filter(Boolean)
@@ -330,7 +399,7 @@ export default function App() {
     const valores = new Set(
       ordenes.map((o) => (o.estado_causal || '').trim()).filter(Boolean)
     );
-    return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+    return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenes]);
 
   function toggleOrdenColumna(key) {
@@ -342,6 +411,8 @@ export default function App() {
 
   function limpiarFiltros() {
     setFiltroTexto('');
+    setFiltroPeriodo(periodoActual);
+    setFiltroContrato('TODOS');
     setFiltroCuadrilla('TODAS');
     setFiltroTecnico('TODOS');
     setFiltroZonaGeo('TODAS');
@@ -357,19 +428,29 @@ export default function App() {
 
   const ordenesProcesadas = useMemo(() => {
     const q = filtroTexto.trim().toLowerCase();
-    const dAsigDesde = asigDesde ? new Date(`${asigDesde}T00:00:00`).getTime() : null;
-    const dAsigHasta = asigHasta ? new Date(`${asigHasta}T23:59:59.999`).getTime() : null;
-    const dLegDesde = legDesde ? new Date(`${legDesde}T00:00:00`).getTime() : null;
-    const dLegHasta = legHasta ? new Date(`${legHasta}T23:59:59.999`).getTime() : null;
+    const dAsigDesde = asigDesde ? new Date(`${asigDesde}T00:00:00-05:00`).getTime() : null;
+    const dAsigHasta = asigHasta ? new Date(`${asigHasta}T23:59:59.999-05:00`).getTime() : null;
+    const dLegDesde = legDesde ? new Date(`${legDesde}T00:00:00-05:00`).getTime() : null;
+    const dLegHasta = legHasta ? new Date(`${legHasta}T23:59:59.999-05:00`).getTime() : null;
 
     const filtradas = ordenes.filter((o) => {
       const tecVisible = obtenerTecnicoVisible(o);
+
+      if (filtroPeriodo !== 'TODAS') {
+        const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
+        if (per !== filtroPeriodo) return false;
+      }
+
+      if (filtroContrato !== 'TODOS' && String(o?.contrato || '').trim() !== filtroContrato) {
+        return false;
+      }
 
       if (q) {
         const coincide =
           String(o.order_id ?? '').trim().toLowerCase().includes(q) ||
           String(o.contrato ?? '').trim().toLowerCase().includes(q) ||
           String(o.producto ?? '').trim().toLowerCase().includes(q) ||
+          normalizarPeriodoMmYyyy(o.periodo_factura).toLowerCase().includes(q) ||
           (o.direccion || '').toLowerCase().includes(q) ||
           (o.zona_geografica || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
@@ -421,6 +502,15 @@ export default function App() {
     const factor = ordenColumna.dir === 'asc' ? 1 : -1;
 
     return [...filtradas].sort((a, b) => {
+      if (colDef.key === 'periodo_factura') {
+        return (
+          compararPeriodoDesc(
+            normalizarPeriodoMmYyyy(a.periodo_factura),
+            normalizarPeriodoMmYyyy(b.periodo_factura)
+          ) * factor
+        );
+      }
+
       const valA = colDef.key === 'nombre_tecnico' ? obtenerTecnicoVisible(a) : a[colDef.key];
       const valB = colDef.key === 'nombre_tecnico' ? obtenerTecnicoVisible(b) : b[colDef.key];
 
@@ -445,6 +535,8 @@ export default function App() {
     });
   }, [
     ordenes,
+    filtroPeriodo,
+    filtroContrato,
     filtroTexto,
     filtroCuadrilla,
     filtroTecnico,
@@ -463,8 +555,18 @@ export default function App() {
   const resumenOrdenesFiltradas = useMemo(() => {
     const pendientesLeg = ordenesProcesadas.filter((o) => !o.fecha_legalizacion).length;
     const legalizadas = ordenesProcesadas.length - pendientesLeg;
-    const totalDeuda = ordenesProcesadas.reduce((acc, o) => acc + (Number(o.valor_deuda) || 0), 0);
-    const totalMora = ordenesProcesadas.reduce((acc, o) => acc + (Number(o.saldo_mora) || 0), 0);
+    const totalDeuda = ordenesProcesadas.reduce(
+      (acc, o) => acc + (esReconexionOrden(o) ? 0 : Number(o.valor_deuda) || 0),
+      0
+    );
+    const totalMora = ordenesProcesadas.reduce(
+      (acc, o) => acc + (esReconexionOrden(o) ? 0 : Number(o.saldo_mora) || 0),
+      0
+    );
+    const totalPagos = ordenesProcesadas.reduce(
+      (acc, o) => acc + (esReconexionOrden(o) ? 0 : Number(o.valor_pago) || 0),
+      0
+    );
 
     return {
       total: ordenesProcesadas.length,
@@ -472,6 +574,7 @@ export default function App() {
       legalizadas,
       totalDeuda,
       totalMora,
+      totalPagos,
       porZonaGeo: agruparConteosOrdenes(ordenesProcesadas, (o) => o.zona_geografica),
       porEstado: agruparConteosOrdenes(ordenesProcesadas, (o) => o.estado_orden),
       porActividad: agruparConteosOrdenes(ordenesProcesadas, (o) => o.actividad_folio),
@@ -480,37 +583,18 @@ export default function App() {
     };
   }, [ordenesProcesadas]);
 
-  // Mapa de pagos asociados al producto de suspensiones/seguimientos y visitas
-  const pagoPorProductoSuspVisita = useMemo(() => {
-    const mapa = new Map();
-    for (const o of ordenes) {
-      if (!esOrdenSuspensionOVisita(o)) continue;
-      const prod = o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
-      if (!prod) continue;
-      const pago = Number(o.valor_pago) || 0;
-      const fin = Number(o.valor_financiado) || 0;
-      const monto = pago > 0 ? pago : fin;
-      if (monto > 0) {
-        mapa.set(prod, Math.max(mapa.get(prod) || 0, monto));
-      }
-    }
-    return mapa;
-  }, [ordenes]);
-
   function exportarOrdenesExcel() {
     const filas = ordenesProcesadas.map((o, idx) => {
-      const aplicaPago = esOrdenSuspensionOVisita(o);
-      const prod = o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
-      const pagoDirecto = Number(o.valor_pago) || 0;
-      const pagoRelacionado = aplicaPago
-        ? (pagoDirecto > 0 ? pagoDirecto : (prod ? pagoPorProductoSuspVisita.get(prod) || 0 : 0))
-        : '';
+      const esRec = esReconexionOrden(o);
+      const pagoNeto = esRec ? 0 : Number(o.valor_pago) || 0;
+      const fechaPagoRef = o.fecha_pago || o.fecha_aplicacion;
 
       return {
         ITEM: idx + 1,
         ORDEN: o.order_id ?? '',
         CONTRATO: o.contrato ?? '',
         PRODUCTO: o.producto ?? '',
+        PERIODO_FACTURA: normalizarPeriodoMmYyyy(o.periodo_factura),
         DIRECCION: o.direccion ?? '',
         BARRIO: o.barrio ?? '',
         ZONA_GEOGRAFICA: o.zona_geografica ?? '',
@@ -519,9 +603,11 @@ export default function App() {
         ACTIVIDAD: o.actividad_folio ?? '',
         ESTADO: o.estado_orden ?? '',
         CAUSALIDAD: o.estado_causal ?? '',
-        VALOR_DEUDA: o.valor_deuda !== null && o.valor_deuda !== undefined ? Number(o.valor_deuda) : '',
-        SALDO_MORA: o.saldo_mora !== null && o.saldo_mora !== undefined ? Number(o.saldo_mora) : '',
-        VALOR_PAGO: pagoRelacionado,
+        VALOR_DEUDA: esRec ? 0 : o.valor_deuda !== null && o.valor_deuda !== undefined ? Number(o.valor_deuda) : '',
+        SALDO_MORA: esRec ? 0 : o.saldo_mora !== null && o.saldo_mora !== undefined ? Number(o.saldo_mora) : '',
+        VALOR_PAGO: pagoNeto,
+        VALOR_FINANCIADO: esRec ? 0 : Number(o.valor_financiado) || 0,
+        FECHA_PAGO: fechaPagoRef ? new Date(fechaPagoRef).toLocaleDateString('es-CO') : '',
         FECHA_ASIGNACION: o.fecha_asignacion
           ? new Date(o.fecha_asignacion).toLocaleDateString('es-CO')
           : '',
@@ -538,8 +624,9 @@ export default function App() {
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA')
       .replace(/[^a-zA-Z0-9]+/g, '_')
       .toUpperCase();
+    const perSlug = filtroPeriodo === 'TODAS' ? 'HISTORICO' : filtroPeriodo.replace(/\s+/g, '_');
     const hoy = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(wb, `ORDENES_CEDENAR_${zonaSlug}_${hoy}.xlsx`);
+    XLSX.writeFile(wb, `ORDENES_CEDENAR_${zonaSlug}_${perSlug}_${hoy}.xlsx`);
   }
 
   if (loading) {
@@ -734,9 +821,11 @@ export default function App() {
                   Órdenes Sincronizadas — {zonaActiva?.zona_nombre}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Filtradas: <strong className="text-slate-200">{ordenesProcesadas.length}</strong> •{' '}
-                  Cargadas: <strong className="text-slate-200">{ordenes.length}</strong> ({totalAnuladasZona} anuladas) •{' '}
-                  Total en Supabase: <strong className="text-emerald-400">{totalEnBd}</strong>
+                  Período: <strong className="text-indigo-300">{filtroPeriodo}</strong> • Contrato:{' '}
+                  <strong className="text-slate-200">{filtroContrato}</strong> • Filtradas:{' '}
+                  <strong className="text-slate-200">{ordenesProcesadas.length}</strong> • Cargadas:{' '}
+                  <strong className="text-slate-200">{ordenes.length}</strong> ({totalAnuladasZona} anuladas) • Total en Supabase:{' '}
+                  <strong className="text-emerald-400">{totalEnBd}</strong>
                 </p>
               </div>
 
@@ -776,12 +865,42 @@ export default function App() {
                   <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Orden, contrato, cuadrilla, técnico, causal..."
+                    placeholder="Orden, contrato, período, técnico..."
                     value={filtroTexto}
                     onChange={(e) => setFiltroTexto(e.target.value)}
                     className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white focus:outline-none focus:border-blue-500"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
+                <select
+                  value={filtroPeriodo}
+                  onChange={(e) => setFiltroPeriodo(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesPeriodo.map((per) => (
+                    <option key={per} value={per}>
+                      {per === 'TODAS' ? 'Todos los períodos' : per}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-slate-400 mb-1">Contrato</label>
+                <select
+                  value={filtroContrato}
+                  onChange={(e) => setFiltroContrato(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
+                >
+                  {opcionesContrato.map((c) => (
+                    <option key={c} value={c}>
+                      {c === 'TODOS' ? 'Todos' : c}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -928,9 +1047,9 @@ export default function App() {
             </div>
 
             <div className="p-4 bg-slate-950/70 border-b border-slate-800 space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
                 <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Total órdenes filtradas</span>
+                  <span className="text-slate-400">Total filtradas</span>
                   <strong className="text-lg font-mono text-white">{resumenOrdenesFiltradas.total}</strong>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
@@ -938,7 +1057,7 @@ export default function App() {
                   <strong className="text-lg font-mono text-emerald-400">{resumenOrdenesFiltradas.legalizadas}</strong>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Pendientes legalización</span>
+                  <span className="text-slate-400">Pendientes leg.</span>
                   <strong className="text-lg font-mono text-amber-400">{resumenOrdenesFiltradas.pendientesLeg}</strong>
                 </div>
                 <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
@@ -951,6 +1070,12 @@ export default function App() {
                   <span className="text-slate-400">Saldo en Mora</span>
                   <strong className="text-base font-mono text-amber-300">
                     {formatoCOP.format(resumenOrdenesFiltradas.totalMora)}
+                  </strong>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                  <span className="text-slate-400">Pagos netos</span>
+                  <strong className="text-base font-mono text-emerald-400">
+                    {formatoCOP.format(resumenOrdenesFiltradas.totalPagos)}
                   </strong>
                 </div>
               </div>
@@ -1038,7 +1163,7 @@ export default function App() {
             </div>
 
             <div className="w-full overflow-x-auto overflow-y-auto max-h-[62vh] pb-2">
-              <table className="w-full min-w-[1380px] text-left text-xs">
+              <table className="w-full min-w-[1520px] text-left text-xs">
                 <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
                   <tr>
                     {COLUMNAS_ORDENES.map((col) => {
@@ -1086,18 +1211,19 @@ export default function App() {
                   ) : (
                     ordenesProcesadas.map((o) => {
                       const tec = obtenerTecnicoVisible(o);
-                      const tieneDeuda = o.valor_deuda !== null && o.valor_deuda !== undefined && o.valor_deuda !== '';
-                      const tieneMora = o.saldo_mora !== null && o.saldo_mora !== undefined && o.saldo_mora !== '';
-                      const aplicaPago = esOrdenSuspensionOVisita(o);
-                      const prod = o?.producto !== null && o?.producto !== undefined ? String(o.producto).trim() : '';
-                      const pagoDirecto = Number(o.valor_pago) || 0;
-                      const pagoVisible = aplicaPago
-                        ? (pagoDirecto > 0 ? pagoDirecto : (prod ? pagoPorProductoSuspVisita.get(prod) || 0 : 0))
-                        : null;
+                      const esRec = esReconexionOrden(o);
+                      const tieneDeuda = !esRec && o.valor_deuda !== null && o.valor_deuda !== undefined && o.valor_deuda !== '';
+                      const tieneMora = !esRec && o.saldo_mora !== null && o.saldo_mora !== undefined && o.saldo_mora !== '';
+                      const pagoNeto = esRec ? 0 : Number(o.valor_pago) || 0;
+                      const fechaPagoRef = o.fecha_pago || o.fecha_aplicacion;
+
                       return (
                         <tr key={o.order_id} className="hover:bg-slate-800/40">
                           <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
                           <td className="p-3 font-mono">{o.contrato}</td>
+                          <td className="p-3 font-mono text-indigo-300 whitespace-nowrap">
+                            {normalizarPeriodoMmYyyy(o.periodo_factura) || '-'}
+                          </td>
                           <td className="p-3">{o.direccion}</td>
                           <td className="p-3 whitespace-nowrap">
                             <span
@@ -1122,7 +1248,10 @@ export default function App() {
                             {tieneMora ? formatoCOP.format(Number(o.saldo_mora) || 0) : '-'}
                           </td>
                           <td className="p-3 text-right font-mono text-emerald-400 whitespace-nowrap">
-                            {pagoVisible !== null ? formatoCOP.format(pagoVisible) : '-'}
+                            {formatoCOP.format(pagoNeto)}
+                          </td>
+                          <td className="p-3 whitespace-nowrap text-slate-300">
+                            {fechaPagoRef ? new Date(fechaPagoRef).toLocaleDateString('es-CO') : '-'}
                           </td>
                           <td className="p-3 whitespace-nowrap">
                             {o.fecha_asignacion
