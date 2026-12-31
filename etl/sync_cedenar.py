@@ -131,7 +131,6 @@ def mostrar_alerta_visual_grande(titulo: str, detalle: str):
 
 def verificar_vpn_y_oracle():
     """Valida que OpenVPN tenga el túnel activo y haya conexión hacia Oracle antes de iniciar."""
-    # 1. Verificar que el proceso motor openvpn.exe esté corriendo (túnel conectado)
     salida_procesos = subprocess.check_output(
         'tasklist /FI "IMAGENAME eq openvpn.exe"',
         shell=True,
@@ -149,7 +148,6 @@ def verificar_vpn_y_oracle():
         mostrar_alerta_visual_grande("ERROR DE CONEXIÓN VPN - SYNC CEDENAR", motivo)
         sys.exit(1)
 
-    # 2. Verificar conectividad real TCP hacia el servidor Oracle configurado en ORACLE_DSN
     dsn = os.getenv("ORACLE_DSN", "")
     host_oracle, puerto_oracle = extraer_host_puerto_oracle(dsn)
     if host_oracle:
@@ -255,9 +253,8 @@ def organizar_pagos_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     """
     Evita duplicación de pagos antes del UPSERT:
     - Reconexiones quedan en 0 para no duplicar recaudo.
-    - Si un mismo producto tiene suspensión y seguimiento, el pago se conserva
-      únicamente en la acción más reciente (priorizando seguimiento).
-    - Las visitas conservan su propio pago.
+    - Pagos repetidos con la misma (zona_id, producto, fecha_pago_dia, valor_pago)
+      se conservan únicamente en la orden más cercana a la fecha del pago.
     """
     if df.empty or "valor_pago" not in df.columns:
         return df
@@ -275,53 +272,73 @@ def organizar_pagos_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     if "valor_financiado" in df.columns:
         df.loc[mask_rec, "valor_financiado"] = 0.0
 
-    # 2. Deduplicar pagos entre SUSPENSIÓN y SEGUIMIENTO del mismo producto
+    # 2. Deduplicar pagos repetidos por (zona_id, producto, fecha_pago_dia, valor_pago)
     if "producto" in df.columns:
+        fecha_pago_series = (
+            pd.to_datetime(df["fecha_pago"], errors="coerce")
+            if "fecha_pago" in df.columns
+            else pd.Series(pd.NaT, index=df.index)
+        )
+
         ref_col = None
         for cand in ("fecha_legalizacion", "final_ejecucion", "fecha_cambio_estado", "fecha_asignacion"):
             if cand in df.columns:
                 ref_col = cand
                 break
 
-        grupos_susp_seg = {}
+        grupos_pago = {}
         for idx in df.index:
-            if tipos.at[idx] not in ("SUSPENSION", "SEGUIMIENTO"):
+            if tipos.at[idx] == "RECONEXION":
+                continue
+            monto = float(df.at[idx, "valor_pago"] or 0.0)
+            if monto <= 0:
                 continue
             prod = df.at[idx, "producto"]
             if pd.isna(prod) or str(prod).strip() == "":
                 continue
-            key = (df.at[idx, "zona_id"] if "zona_id" in df.columns else "", str(prod).strip())
-            grupos_susp_seg.setdefault(key, []).append(idx)
+
+            fp = fecha_pago_series.at[idx]
+            ref_dt = pd.to_datetime(df.at[idx, ref_col], errors="coerce") if ref_col else pd.NaT
+            if pd.notna(fp):
+                f_clave = fp.strftime("%Y-%m-%d")
+            elif pd.notna(ref_dt):
+                f_clave = ref_dt.strftime("%Y-%m-%d")
+            else:
+                f_clave = "SIN_FECHA"
+
+            zona_k = df.at[idx, "zona_id"] if "zona_id" in df.columns else ""
+            key = (zona_k, str(prod).strip(), f_clave, round(monto, 2))
+            grupos_pago.setdefault(key, []).append(idx)
 
         ajustados = 0
-        for idxs in grupos_susp_seg.values():
+        for (_, _, f_clave, _), idxs in grupos_pago.items():
             if len(idxs) <= 1:
                 continue
 
-            def _clave_orden(i):
-                es_seg = 1 if tipos.at[i] == "SEGUIMIENTO" else 0
-                ts = pd.to_datetime(df.at[i, ref_col], errors="coerce") if ref_col else pd.NaT
-                ts_val = ts.timestamp() if pd.notna(ts) else -1.0
-                oid = int(df.at[i, "order_id"]) if pd.notna(df.at[i, "order_id"]) else 0
-                return (ts_val, es_seg, oid)
+            fp_ref = pd.to_datetime(f_clave, errors="coerce")
 
-            ordenados = sorted(idxs, key=_clave_orden, reverse=True)
-            ganador = ordenados[0]
-            max_pago = max(float(df.at[i, "valor_pago"] or 0.0) for i in ordenados)
-
-            for i in ordenados:
-                if i == ganador:
-                    if max_pago > 0:
-                        df.at[i, "valor_pago"] = max_pago
+            def _score_cercania(i):
+                dt_ord = pd.to_datetime(df.at[i, ref_col], errors="coerce") if ref_col else pd.NaT
+                if pd.notna(fp_ref) and pd.notna(dt_ord):
+                    diff = abs((dt_ord - fp_ref).total_seconds())
+                    no_anterior = 0 if dt_ord >= fp_ref else 1
                 else:
-                    if float(df.at[i, "valor_pago"] or 0.0) != 0.0:
-                        df.at[i, "valor_pago"] = 0.0
-                        ajustados += 1
+                    diff = float("inf")
+                    no_anterior = 1
+                prioridad_tipo = 0 if tipos.at[i] in ("SUSPENSION", "SEGUIMIENTO") else 1
+                oid = int(df.at[i, "order_id"]) if pd.notna(df.at[i, "order_id"]) else 0
+                return (no_anterior, diff, prioridad_tipo, -oid)
+
+            ganador = min(idxs, key=_score_cercania)
+            for i in idxs:
+                if i != ganador:
+                    df.at[i, "valor_pago"] = 0.0
+                    ajustados += 1
 
         if ajustados:
             logging.info(
                 f"Organización de pagos: se limpiaron {ajustados} pago(s) duplicado(s) "
-                "en suspensiones previas con seguimiento posterior."
+                "conservando solo la orden más cercana a la fecha del pago."
             )
 
     return df
@@ -402,7 +419,6 @@ def auditar_cambios_oracle_vs_pg(pg_conn, df_nuevo: pd.DataFrame):
 def sincronizar_cedenar(pg_conn):
     ahora_bogota = datetime.now(BOGOTA_TZ)
     hoy = ahora_bogota.date()
-    # Mañana (hoy + 1 día) para que '< TO_DATE(:fecha_fin, DD/MM/YYYY)' cubra TODO el día de hoy hasta 23:59:59
     fecha_fin_str = (hoy + timedelta(days=1)).strftime("%d/%m/%Y")
 
     zonas_df = query_pg_df(pg_conn, """
@@ -510,7 +526,6 @@ def sincronizar_cedenar(pg_conn):
                 f"{c} = EXCLUDED.{c}" for c in cols_actualizables
             ] + ["actualizado_en = NOW()"]
 
-            # Solo actualizar si al menos una columna realmente cambió (evita escrituras y WAL innecesarios)
             condicion_cambio = " OR ".join(
                 f"public.ordenes_operativas.{c} IS DISTINCT FROM EXCLUDED.{c}"
                 for c in cols_actualizables
@@ -543,8 +558,6 @@ if __name__ == "__main__":
     lock_adquirido = False
     try:
         pg_conn = get_pg_conn()
-        # Transacción explícita para que pg_try_advisory_lock quede ligado a la sesión
-        # y se libere al cerrar o en el bloque finally.
         pg_conn.autocommit = False
 
         if not adquirir_advisory_lock(pg_conn):
@@ -568,3 +581,5 @@ if __name__ == "__main__":
             if lock_adquirido:
                 liberar_advisory_lock(pg_conn)
             pg_conn.close()
+
+
