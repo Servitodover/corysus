@@ -8,7 +8,8 @@ import {
   Users,
   Wallet,
   Percent,
-  RotateCcw
+  RotateCcw,
+  CalendarRange
 } from 'lucide-react';
 
 const BOGOTA_TZ = 'America/Bogota';
@@ -42,15 +43,19 @@ function normalizarPeriodoMmYyyy(raw) {
   return limpio.toUpperCase();
 }
 
-function compararPeriodoDesc(a, b) {
+function compararPeriodoAsc(a, b) {
   const parse = (p) => {
     const m = /^(\d{2})\s+(\d{4})$/.exec(String(p || '').trim());
-    return m ? Number(m[2]) * 100 + Number(m[1]) : -1;
+    return m ? Number(m[2]) * 100 + Number(m[1]) : 999999;
   };
   const va = parse(a);
   const vb = parse(b);
-  if (va !== vb) return vb - va;
-  return String(b || '').localeCompare(String(a || ''), 'es');
+  if (va !== vb) return va - vb;
+  return String(a || '').localeCompare(String(b || ''), 'es');
+}
+
+function compararPeriodoDesc(a, b) {
+  return compararPeriodoAsc(b, a);
 }
 
 function fechaEnBogotaYmd(raw) {
@@ -194,13 +199,17 @@ function extraerValoresBrutos(o) {
   return { pago, financiado, recuperado, deuda, mora, tieneCartera };
 }
 
-export default function DashboardCartera({ ordenes = [], zonaActiva }) {
+export default function DashboardCartera({
+  ordenes = [],
+  zonaActiva,
+  contratoActivo = null
+}) {
   const hoyBogota = useMemo(() => obtenerHoyBogota(), []);
   const periodoActual = `${hoyBogota.mes} ${hoyBogota.anio}`;
 
   const [agruparPor, setAgruparPor] = useState('DESUNIDAD');
+  const [modoConsolidacion, setModoConsolidacion] = useState('PERIODO'); // PERIODO | DESGLOSE | FLUJO | PROMEDIO
   const [filtroPeriodo, setFiltroPeriodo] = useState(periodoActual);
-  const [filtroContrato, setFiltroContrato] = useState('TODOS');
   const [filtroResponsable, setFiltroResponsable] = useState('TODOS');
   const [actividadSel, setActividadSel] = useState('TODAS');
   const [desde, setDesde] = useState('');
@@ -212,12 +221,11 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
 
   useEffect(() => {
     setFiltroPeriodo(periodoActual);
-    setFiltroContrato('TODOS');
     setFiltroResponsable('TODOS');
     setActividadSel('TODAS');
     setDesde('');
     setHasta('');
-  }, [zonaActiva?.zona_id, periodoActual]);
+  }, [zonaActiva?.zona_id, contratoActivo?.id, periodoActual]);
 
   const totalAnuladas = useMemo(
     () => ordenes.filter((o) => esOrdenAnulada(o)).length,
@@ -240,23 +248,15 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     return ['TODOS', ...Array.from(set).sort(compararPeriodoDesc)];
   }, [ordenesActivas, periodoActual]);
 
-  const contratosDisponibles = useMemo(() => {
-    const set = new Set();
-    for (const o of ordenesActivas) {
-      if (o?.contrato !== null && o?.contrato !== undefined && String(o.contrato).trim() !== '') {
-        set.add(String(o.contrato).trim());
-      }
-    }
-    return ['TODOS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))];
-  }, [ordenesActivas]);
+  const periodoEfectivo = modoConsolidacion === 'PERIODO' ? filtroPeriodo : 'TODOS';
 
-  // Resuelve qué orden recibe CARTERA (por periodo_factura) y RECUPERACIÓN (por fecha_pago/aplicacion):
+  // Consolidación por zona + producto + período:
   // - Reconexiones nunca suman pago, financiación ni cartera.
-  // - Entre SUSPENSION y SEGUIMIENTO del mismo zona + producto + período/mes,
-  //   solo la última acción (priorizando SEGUIMIENTO en empate) concentra los valores.
-  // - Visitas y otras actividades no reconexión conservan sus propios valores.
+  // - Entre SUSPENSION y SEGUIMIENTO del mismo ciclo/período, la última acción (priorizando SEGUIMIENTO)
+  //   concentra la cartera sin inflar saldos entre órdenes del mismo producto.
   const mapaEfectivoPorOrden = useMemo(() => {
     const porProductoYPeriodo = new Map();
+    const zonaFallback = String(zonaActiva?.zona_id || 'SIN_ZONA').trim();
 
     ordenesActivas.forEach((o, idx) => {
       const tipo = clasificarTipoOrden(o);
@@ -267,7 +267,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         o?.producto !== null && o?.producto !== undefined
           ? String(o.producto).trim()
           : '';
-      const zona = o?.zona_id ? String(o.zona_id).trim() : '';
+      const zona = String(o?.zona_id || zonaFallback).trim();
       const periodo = obtenerPeriodoMes(o);
       const key = prod
         ? `Z_${zona}_PROD_${prod}_PER_${periodo}`
@@ -301,18 +301,15 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         });
 
         const ganadora = suspYSeg[0];
+        const vGanadora = extraerValoresBrutos(ganadora.o);
         let maxPago = 0;
         let maxFin = 0;
-        let maxDeuda = 0;
-        let maxMora = 0;
         let tieneCartera = false;
 
         for (const item of suspYSeg) {
           const v = extraerValoresBrutos(item.o);
           if (v.pago > maxPago) maxPago = v.pago;
           if (v.financiado > maxFin) maxFin = v.financiado;
-          if (v.deuda > maxDeuda) maxDeuda = v.deuda;
-          if (v.mora > maxMora) maxMora = v.mora;
           if (v.tieneCartera) tieneCartera = true;
         }
 
@@ -320,20 +317,19 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
           pago: maxPago,
           financiado: maxFin,
           recuperado: maxPago + maxFin,
-          deuda: maxDeuda,
-          mora: maxMora,
+          deuda: vGanadora.deuda,
+          mora: vGanadora.mora,
           tieneCartera
         });
       }
 
       for (const item of independientes) {
-        const v = extraerValoresBrutos(item.o);
-        efectivo.set(item.idOrden, v);
+        efectivo.set(item.idOrden, extraerValoresBrutos(item.o));
       }
     }
 
     return efectivo;
-  }, [ordenesActivas]);
+  }, [ordenesActivas, zonaActiva?.zona_id]);
 
   const actividades = useMemo(() => {
     const set = new Set(
@@ -355,39 +351,89 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       .sort((a, b) => a.etiqueta.localeCompare(b.etiqueta, 'es'));
   }, [ordenesActivas, agruparPor]);
 
-  const rankingResponsables = useMemo(() => {
-    const filtradas = ordenesActivas.filter((o) => {
+  const ordenesFiltradasBase = useMemo(() => {
+    return ordenesActivas.filter((o) => {
       if (actividadSel !== 'TODAS' && (o.actividad_folio || '').trim() !== actividadSel) {
-        return false;
-      }
-      if (filtroContrato !== 'TODOS' && String(o?.contrato || '').trim() !== filtroContrato) {
         return false;
       }
       if (filtroResponsable !== 'TODOS') {
         const clave = obtenerClaveAgrupacion(o, agruparPor);
         if (clave !== filtroResponsable) return false;
       }
-
-      if (filtroPeriodo !== 'TODOS') {
-        const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
-        const perPag = obtenerPeriodoPagoMmYyyy(o);
-        const pago = clasificarTipoOrden(o) === 'RECONEXION' ? 0 : Number(o?.valor_pago) || 0;
-        const coincideCartera = perCar === filtroPeriodo;
-        const coincidePago = perPag === filtroPeriodo && pago > 0;
-        if (!coincideCartera && !coincidePago) return false;
-      } else {
+      if (periodoEfectivo === 'TODOS') {
         const ymd = fechaEnBogotaYmd(o.fecha_legalizacion || o.fecha_asignacion);
         if (!ymd && (desde || hasta)) return false;
         if (desde && ymd < desde) return false;
         if (hasta && ymd > hasta) return false;
       }
-
       return true;
     });
+  }, [ordenesActivas, actividadSel, filtroResponsable, agruparPor, periodoEfectivo, desde, hasta]);
 
+  const desglosePorPeriodo = useMemo(() => {
+    const mapa = new Map();
+    const asegurar = (per) => {
+      const clave = per || 'SIN-PERIODO';
+      if (!mapa.has(clave)) {
+        mapa.set(clave, {
+          periodo: clave,
+          ordenes: 0,
+          deuda: 0,
+          mora: 0,
+          pagos: 0,
+          financiado: 0,
+          recuperado: 0
+        });
+      }
+      return mapa.get(clave);
+    };
+
+    ordenesFiltradasBase.forEach((o, idx) => {
+      const idOrden = String(o?.order_id ?? idx);
+      const efectivo = mapaEfectivoPorOrden.get(idOrden) || {
+        pago: 0,
+        financiado: 0,
+        recuperado: 0,
+        deuda: 0,
+        mora: 0,
+        tieneCartera: false
+      };
+
+      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura) || 'SIN-PERIODO';
+      const perPag = obtenerPeriodoPagoMmYyyy(o);
+
+      const filaCar = asegurar(perCar);
+      filaCar.ordenes += 1;
+      filaCar.deuda += efectivo.deuda;
+      filaCar.mora += efectivo.mora;
+      filaCar.financiado += efectivo.financiado;
+
+      if (efectivo.pago > 0) {
+        const filaPag = asegurar(perPag || perCar);
+        filaPag.pagos += efectivo.pago;
+      }
+    });
+
+    const lista = Array.from(mapa.values()).sort((a, b) =>
+      compararPeriodoAsc(a.periodo, b.periodo)
+    );
+    for (const fila of lista) {
+      fila.recuperado = fila.pagos + fila.financiado;
+      fila.pctRecuperacion = calcularPctRecuperacion(fila.recuperado, fila.deuda, fila.mora);
+    }
+    return lista;
+  }, [ordenesFiltradasBase, mapaEfectivoPorOrden]);
+
+  const ultimoPeriodoCorte = useMemo(
+    () => (desglosePorPeriodo.length > 0 ? desglosePorPeriodo[desglosePorPeriodo.length - 1] : null),
+    [desglosePorPeriodo]
+  );
+
+  const rankingResponsables = useMemo(() => {
     const porResponsable = new Map();
+    const divisorPromedio = Math.max(1, desglosePorPeriodo.length);
 
-    filtradas.forEach((o, idx) => {
+    ordenesFiltradasBase.forEach((o, idx) => {
       const clave = obtenerClaveAgrupacion(o, agruparPor);
       const nombre = obtenerEtiquetaAgrupacion(o, agruparPor);
       const referenciaSecundaria =
@@ -407,14 +453,26 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
 
       const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
       const perPag = obtenerPeriodoPagoMmYyyy(o);
-      const incluirCartera = filtroPeriodo === 'TODOS' || perCar === filtroPeriodo;
-      const incluirPago = filtroPeriodo === 'TODOS' || perPag === filtroPeriodo;
+
+      const incluirCartera =
+        modoConsolidacion === 'PERIODO'
+          ? periodoEfectivo === 'TODOS' || perCar === periodoEfectivo
+          : modoConsolidacion === 'DESGLOSE'
+            ? false
+            : ultimoPeriodoCorte
+              ? perCar === ultimoPeriodoCorte.periodo
+              : false;
+
+      const incluirPago =
+        modoConsolidacion === 'PERIODO'
+          ? periodoEfectivo === 'TODOS' || perPag === periodoEfectivo
+          : true;
 
       const deudaEf = incluirCartera ? efectivo.deuda : 0;
       const moraEf = incluirCartera ? efectivo.mora : 0;
       const finEf = incluirCartera ? efectivo.financiado : 0;
       const pagoEf = incluirPago ? efectivo.pago : 0;
-      const recEf = pagoEf + finEf;
+      const recEf = pagoEf + (modoConsolidacion === 'PERIODO' ? finEf : 0);
 
       if (!porResponsable.has(clave)) {
         porResponsable.set(clave, {
@@ -433,12 +491,8 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
       }
 
       const acc = porResponsable.get(clave);
-      if (nombre.length > acc.responsable.length) {
-        acc.responsable = nombre;
-      }
-      if (referenciaSecundaria) {
-        acc.secundarios.add(referenciaSecundaria);
-      }
+      if (nombre.length > acc.responsable.length) acc.responsable = nombre;
+      if (referenciaSecundaria) acc.secundarios.add(referenciaSecundaria);
       acc.ordenes += 1;
       if (incluirCartera && efectivo.tieneCartera) acc.ordenesConCartera += 1;
       if (recEf > 0) acc.ordenesRecuperadas += 1;
@@ -450,23 +504,34 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
     });
 
     return Array.from(porResponsable.values())
-      .map((item) => ({
-        ...item,
-        detalleSecundario:
-          item.secundarios.size > 0 ? Array.from(item.secundarios).join(', ') : '-',
-        pctRecuperacion: calcularPctRecuperacion(item.recuperado, item.deuda, item.mora)
-      }))
+      .map((item) => {
+        const pagosFinal =
+          modoConsolidacion === 'PROMEDIO' ? item.pagos / divisorPromedio : item.pagos;
+        const finFinal =
+          modoConsolidacion === 'PROMEDIO' ? item.financiado / divisorPromedio : item.financiado;
+        const recFinal = pagosFinal + finFinal;
+        return {
+          ...item,
+          pagos: pagosFinal,
+          financiado: finFinal,
+          recuperado: recFinal,
+          detalleSecundario:
+            item.secundarios.size > 0 ? Array.from(item.secundarios).join(', ') : '-',
+          pctRecuperacion:
+            modoConsolidacion === 'DESGLOSE'
+              ? null
+              : calcularPctRecuperacion(recFinal, item.deuda, item.mora)
+        };
+      })
       .sort((a, b) => b.recuperado - a.recuperado);
   }, [
-    ordenesActivas,
+    ordenesFiltradasBase,
     agruparPor,
-    filtroContrato,
-    filtroResponsable,
-    actividadSel,
-    filtroPeriodo,
-    desde,
-    hasta,
-    mapaEfectivoPorOrden
+    mapaEfectivoPorOrden,
+    modoConsolidacion,
+    periodoEfectivo,
+    desglosePorPeriodo.length,
+    ultimoPeriodoCorte
   ]);
 
   const totales = useMemo(() => {
@@ -493,15 +558,31 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         recuperado: 0
       }
     );
+
+    const deudaKpi =
+      modoConsolidacion === 'DESGLOSE'
+        ? ultimoPeriodoCorte?.deuda || 0
+        : acc.deuda;
+    const moraKpi =
+      modoConsolidacion === 'DESGLOSE'
+        ? ultimoPeriodoCorte?.mora || 0
+        : acc.mora;
+
     return {
       ...acc,
-      pctRecuperacion: calcularPctRecuperacion(acc.recuperado, acc.deuda, acc.mora)
+      deudaKpi,
+      moraKpi,
+      pctRecuperacion:
+        modoConsolidacion === 'DESGLOSE'
+          ? null
+          : calcularPctRecuperacion(acc.recuperado, deudaKpi, moraKpi)
     };
-  }, [rankingResponsables]);
+  }, [rankingResponsables, modoConsolidacion, ultimoPeriodoCorte]);
 
-  const maxRecuperado = useMemo(() => {
-    return Math.max(1, ...rankingResponsables.map((r) => r.recuperado));
-  }, [rankingResponsables]);
+  const maxRecuperado = useMemo(
+    () => Math.max(1, ...rankingResponsables.map((r) => r.recuperado)),
+    [rankingResponsables]
+  );
 
   const lider = rankingResponsables[0];
   const esTecnico = agruparPor === 'NOMBRE_TECNICO';
@@ -517,52 +598,69 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               Recuperación de Cartera por {etiquetaSingular} — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-slate-400">
-              Período: <strong className="text-slate-200">{filtroPeriodo}</strong> • Contrato:{' '}
-              <strong className="text-slate-200">{filtroContrato}</strong> • Cartera por período vs. Pagos por fecha_pago + Financiaciones • Con cartera: {totales.ordenesConCartera}/{totales.ordenes} • Excluidas: {totalAnuladas} anuladas
+              Contrato comercial:{' '}
+              <strong className="text-indigo-300">
+                {contratoActivo
+                  ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
+                  : 'Todos los contratos'}
+              </strong>{' '}
+              • Modo: <strong className="text-slate-200">{modoConsolidacion}</strong> • Excluidas:{' '}
+              {totalAnuladas} anuladas
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setFiltroPeriodo(periodoActual);
-              setFiltroContrato('TODOS');
-              setFiltroResponsable('TODOS');
-              setActividadSel('TODAS');
-              setDesde('');
-              setHasta('');
-            }}
-            className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 cursor-pointer"
-          >
-            <RotateCcw size={13} /> Período actual ({periodoActual})
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-slate-800 p-0.5 text-xs">
+              {[
+                ['PERIODO', 'Por período'],
+                ['DESGLOSE', 'Desglose multiperíodo'],
+                ['FLUJO', 'Acumulado flujo'],
+                ['PROMEDIO', 'Promedio mens.']
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setModoConsolidacion(key)}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                    modoConsolidacion === key
+                      ? 'bg-blue-600 text-white font-medium'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setModoConsolidacion('PERIODO');
+                setFiltroPeriodo(periodoActual);
+                setFiltroResponsable('TODOS');
+                setActividadSel('TODAS');
+                setDesde('');
+                setHasta('');
+              }}
+              className="inline-flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 cursor-pointer"
+            >
+              <RotateCcw size={13} /> Actual ({periodoActual})
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 pt-2 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-2 border-t border-slate-800/80">
           <div>
             <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
             <select
               value={filtroPeriodo}
+              disabled={modoConsolidacion !== 'PERIODO'}
               onChange={(e) => setFiltroPeriodo(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             >
               {periodosDisponibles.map((per) => (
                 <option key={per} value={per}>
                   {per === 'TODOS' ? 'Todos los períodos' : per}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">Contrato</label>
-            <select
-              value={filtroContrato}
-              onChange={(e) => setFiltroContrato(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
-            >
-              {contratosDisponibles.map((c) => (
-                <option key={c} value={c}>
-                  {c === 'TODOS' ? 'Todos' : c}
                 </option>
               ))}
             </select>
@@ -620,7 +718,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
             <input
               type="date"
               value={desde}
-              disabled={filtroPeriodo !== 'TODOS'}
+              disabled={periodoEfectivo !== 'TODOS'}
               onChange={(e) => setDesde(e.target.value)}
               className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             />
@@ -631,7 +729,7 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
             <input
               type="date"
               value={hasta}
-              disabled={filtroPeriodo !== 'TODOS'}
+              disabled={periodoEfectivo !== 'TODOS'}
               onChange={(e) => setHasta(e.target.value)}
               className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             />
@@ -639,17 +737,73 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
         </div>
       </div>
 
+      {/* Cuadro resumen por período (evita sumar carteras entre meses) */}
+      {desglosePorPeriodo.length > 1 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
+              <CalendarRange size={15} /> Desglose por Período (sin sumar carteras entre meses)
+            </span>
+            <span className="text-slate-400">
+              {desglosePorPeriodo.length} período(s) en el contrato/filtro
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-800/80 text-slate-300 uppercase">
+                <tr>
+                  <th className="p-2.5">Período</th>
+                  <th className="p-2.5 text-right">Órdenes</th>
+                  <th className="p-2.5 text-right">Valor Deuda</th>
+                  <th className="p-2.5 text-right">Saldo Mora</th>
+                  <th className="p-2.5 text-right">Pagos</th>
+                  <th className="p-2.5 text-right">Financiación</th>
+                  <th className="p-2.5 text-right">% Recup.</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {desglosePorPeriodo.map((p) => (
+                  <tr key={p.periodo} className="hover:bg-slate-800/40">
+                    <td className="p-2.5 font-mono text-indigo-300">{p.periodo}</td>
+                    <td className="p-2.5 text-right font-mono">{p.ordenes}</td>
+                    <td className="p-2.5 text-right font-mono text-slate-100">
+                      {formatoCOP.format(p.deuda)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-amber-300">
+                      {formatoCOP.format(p.mora)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-blue-300">
+                      {formatoCOP.format(p.pagos)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-purple-300">
+                      {formatoCOP.format(p.financiado)}
+                    </td>
+                    <td className={`p-2.5 text-right font-mono font-bold ${claseSemaforo(p.pctRecuperacion)}`}>
+                      {p.pctRecuperacion !== null ? `${p.pctRecuperacion.toFixed(1)}%` : 'N/D'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-            <span>Valor Deuda ({filtroPeriodo})</span>
+            <span>
+              {modoConsolidacion === 'DESGLOSE'
+                ? `Corte (${ultimoPeriodoCorte?.periodo || '-'})`
+                : `Valor Deuda (${periodoEfectivo})`}
+            </span>
             <Wallet size={16} className="text-amber-400" />
           </div>
           <p className="text-lg font-bold text-amber-300 font-mono">
-            {formatoCOP.format(totales.deuda)}
+            {formatoCOP.format(totales.deudaKpi)}
           </p>
           <p className="text-[11px] text-slate-400 mt-1">
-            Mora: {formatoCOP.format(totales.mora)}
+            Mora: {formatoCOP.format(totales.moraKpi)}
           </p>
         </div>
 
@@ -663,7 +817,9 @@ export default function DashboardCartera({ ordenes = [], zonaActiva }) {
               ? `${totales.pctRecuperacion.toFixed(1)}%`
               : 'N/D'}
           </p>
-          <p className="text-[11px] text-slate-400 mt-1">Recuperado / Cartera</p>
+          <p className="text-[11px] text-slate-400 mt-1">
+            {modoConsolidacion === 'DESGLOSE' ? 'Ver por período arriba' : 'Recuperado / Cartera'}
+          </p>
         </div>
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">

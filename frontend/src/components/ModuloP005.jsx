@@ -55,6 +55,29 @@ function esCuadrillaGeneral(orden, zonaActiva, contratoVigente) {
   );
 }
 
+function extraerFechaISO(valor) {
+  if (!valor) return '';
+  const str = String(valor).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+}
+
+function perteneceAContrato(orden, contratoVigente) {
+  if (!contratoVigente) return true;
+  if (orden?.contrato_id && contratoVigente.id) {
+    return String(orden.contrato_id) === String(contratoVigente.id);
+  }
+  const ref = extraerFechaISO(orden?.fecha_cambio_unidad || orden?.fecha_asignacion);
+  if (!ref) return true;
+  const ini = String(contratoVigente.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoVigente.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
+}
+
 function restarDiasISO(yyyyMmDd, dias) {
   const d = new Date(`${yyyyMmDd}T12:00:00-05:00`);
   d.setDate(d.getDate() - dias);
@@ -62,7 +85,8 @@ function restarDiasISO(yyyyMmDd, dias) {
 }
 
 function construirVentana14a14(fechaCorteISO) {
-  const base = fechaCorteISO || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+  const base =
+    fechaCorteISO || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
   const diaAnterior = restarDiasISO(base, 1);
   return {
     inicio: `${diaAnterior}T14:00`,
@@ -100,7 +124,7 @@ async function urlAbase64(url) {
   }
 }
 
-export default function ModuloP005({ zonaActiva, usuario }) {
+export default function ModuloP005({ zonaActiva, usuario, contratoActivo = null }) {
   const hoyBogota = useMemo(
     () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' }),
     []
@@ -112,7 +136,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   const [fechaHoraInicio, setFechaHoraInicio] = useState(ventanaInicial.inicio);
   const [fechaHoraFin, setFechaHoraFin] = useState(ventanaInicial.fin);
 
-  const [contratoVigente, setContratoVigente] = useState(null);
+  const [contratoVigente, setContratoVigente] = useState(contratoActivo);
   const [ordenesFecha, setOrdenesFecha] = useState([]);
   const [anuladasOmitidas, setAnuladasOmitidas] = useState(0);
   const [cargandoOrdenes, setCargandoOrdenes] = useState(false);
@@ -136,14 +160,14 @@ export default function ModuloP005({ zonaActiva, usuario }) {
   }, [usuario, responsable]);
 
   useEffect(() => {
-    if (!zonaActiva) return;
+    if (!zonaActiva?.zona_id) return;
     cargarContratoYActas();
-  }, [zonaActiva]);
+  }, [zonaActiva?.zona_id, zonaActiva?.empresa_id, contratoActivo?.id]);
 
   useEffect(() => {
-    if (!zonaActiva || !fechaHoraInicio || !fechaHoraFin) return;
+    if (!zonaActiva?.zona_id || !fechaHoraInicio || !fechaHoraFin) return;
     cargarOrdenesParaSectorizar();
-  }, [zonaActiva, fechaHoraInicio, fechaHoraFin]);
+  }, [zonaActiva?.zona_id, contratoVigente?.id, fechaHoraInicio, fechaHoraFin]);
 
   function aplicarFechaCorte(nuevaFecha) {
     if (!nuevaFecha) return;
@@ -159,16 +183,17 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         .from('contratos')
         .select('*')
         .eq('zona_id', zonaActiva.zona_id)
-        .order('creado_en', { ascending: false }),
+        .order('fecha_fin', { ascending: false }),
       supabase
         .from('actas_p005')
-        .select('*, contratos(numero_contrato, nombre_contrato)')
+        .select('*, contratos(numero_contrato, nombre_contrato, fecha_inicio, fecha_fin)')
         .eq('zona_id', zonaActiva.zona_id)
         .order('consecutivo', { ascending: false })
         .limit(50)
     ]);
 
     let contratoElegido =
+      contratoActivo ||
       (contratosZona || []).find((c) => c.activo === true) ||
       (contratosZona || [])[0] ||
       null;
@@ -178,7 +203,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         .from('contratos')
         .select('*')
         .eq('empresa_id', zonaActiva.empresa_id)
-        .order('creado_en', { ascending: false });
+        .order('fecha_fin', { ascending: false });
 
       contratoElegido =
         (contratosEmpresa || []).find((c) => c.activo === true) ||
@@ -205,7 +230,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, contrato, cuadrilla_id, operating_unit_id, desunidad, nombre_tecnico, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, estado_causal, barrio, direccion, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad, acta_p005_id'
+            'order_id, contrato_id, contrato, cuadrilla_id, operating_unit_id, desunidad, nombre_tecnico, actividad_folio, actividad_desc, actividad_clasificada, estado_orden, estado_causal, barrio, direccion, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad, acta_p005_id'
           )
           .eq('zona_id', zonaActiva.zona_id)
           .gte('fecha_cambio_unidad', inicioVentana)
@@ -225,24 +250,22 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         }
       }
 
-      const activas = acumulado.filter((o) => !esOrdenAnulada(o));
-      setAnuladasOmitidas(acumulado.length - activas.length);
+      const enContrato = acumulado.filter((o) => perteneceAContrato(o, contratoVigente));
+      const activas = enContrato.filter((o) => !esOrdenAnulada(o));
+      setAnuladasOmitidas(enContrato.length - activas.length);
       setOrdenesFecha(activas);
       setFiltroCuadrilla((prev) =>
-        prev === 'TODAS' ||
-        activas.some((o) => (o.desunidad || 'SIN CUADRILLA').trim() === prev)
+        prev === 'TODAS' || activas.some((o) => (o.desunidad || 'SIN CUADRILLA').trim() === prev)
           ? prev
           : 'TODAS'
       );
       setFiltroActividad((prev) =>
-        prev === 'TODAS' ||
-        activas.some((o) => (o.actividad_folio || '').trim() === prev)
+        prev === 'TODAS' || activas.some((o) => (o.actividad_folio || '').trim() === prev)
           ? prev
           : 'TODAS'
       );
       setFiltroEstado((prev) =>
-        prev === 'TODOS' ||
-        activas.some((o) => (o.estado_orden || '').trim() === prev)
+        prev === 'TODOS' || activas.some((o) => (o.estado_orden || '').trim() === prev)
           ? prev
           : 'TODOS'
       );
@@ -487,16 +510,22 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       { align: 'right' }
     );
 
+    const vigenciaTxt = contratoVigente
+      ? `${String(contratoVigente.fecha_inicio || '').slice(0, 10)} a ${String(contratoVigente.fecha_fin || '').slice(0, 10)}`
+      : 'N/A';
+
     doc.setTextColor(0, 0, 0);
     doc.setFontSize(8);
     doc.setFont('helvetica', 'bold');
-    doc.text(`REASIG. UNIDAD: ${textoRango}`, 14, 38, { maxWidth: 96 });
-    doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 112, 38, { maxWidth: 46 });
-    doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 160, 38);
+    doc.text(`REASIG. UNIDAD: ${textoRango}`, 14, 38, { maxWidth: 94 });
+    doc.text(`ZONA: ${zonaActiva?.zona_nombre || ''}`, 110, 38, { maxWidth: 42 });
+    doc.text(`CONTRATO: ${contratoVigente?.numero_contrato || 'N/A'}`, 154, 38);
 
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     let yActual = 43;
+    doc.text(`VIGENCIA CONTRATO: ${vigenciaTxt}`, 14, yActual);
+    yActual += 5;
     if (contratoVigente?.nombre_contrato) {
       doc.text(`OBJETO: ${contratoVigente.nombre_contrato}`, 14, yActual, { maxWidth: 184 });
       yActual += 5;
@@ -533,7 +562,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
       }
     ].filter((g) => g.ordenes.length > 0);
 
-    const startYBase = contratoVigente?.nombre_contrato ? 51 : 46;
+    const startYBase = contratoVigente?.nombre_contrato ? 56 : 51;
     const textoRango = formatearRangoDisplay(fechaHoraInicio, fechaHoraFin);
 
     grupos.forEach((grupo, idx) => {
@@ -577,14 +606,19 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     });
 
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
-    doc.save(`FT-OP-005_${zonaSlug}_${fechaStr}_No${consecutivo}.pdf`);
+    const contratoSlug = contratoVigente?.numero_contrato
+      ? String(contratoVigente.numero_contrato).replace(/[^a-zA-Z0-9]+/g, '_')
+      : 'GENERAL';
+    doc.save(`FT-OP-005_${contratoSlug}_${zonaSlug}_${fechaStr}_No${consecutivo}.pdf`);
   }
 
   async function verDetalleRecepcion(acta) {
     setActaSeleccionada(acta);
     const { data } = await supabase
       .from('actas_p005_detalle')
-      .select('*, cuadrillas(nombre), ordenes_operativas(contrato, direccion, actividad_folio, nombre_tecnico)')
+      .select(
+        '*, cuadrillas(nombre), ordenes_operativas(contrato, direccion, actividad_folio, nombre_tecnico)'
+      )
       .eq('acta_id', acta.id)
       .order('order_id');
     setDetalleActa(data || []);
@@ -592,7 +626,7 @@ export default function ModuloP005({ zonaActiva, usuario }) {
 
   async function toggleRecepcionFisica(detalle) {
     const nuevoEstado = !detalle.recibida_fisicamente;
-    await supabase
+    const { error } = await supabase
       .from('actas_p005_detalle')
       .update({
         recibida_fisicamente: nuevoEstado,
@@ -600,7 +634,11 @@ export default function ModuloP005({ zonaActiva, usuario }) {
         estado_recepcion: nuevoEstado ? 'RECIBIDA_OK' : 'PENDIENTE'
       })
       .eq('id', detalle.id);
-    verDetalleRecepcion(actaSeleccionada);
+    if (error) {
+      alert('Error actualizando recepción física: ' + error.message);
+      return;
+    }
+    await verDetalleRecepcion(actaSeleccionada);
   }
 
   function resetearFiltrosDia() {
@@ -871,6 +909,11 @@ export default function ModuloP005({ zonaActiva, usuario }) {
                 <div>
                   <p className="font-mono text-sm font-bold text-blue-400">
                     FT-OP-005 No. {String(a.consecutivo).padStart(5, '0')}
+                    {a.contratos?.numero_contrato ? (
+                      <span className="ml-2 text-xs text-indigo-300 font-normal">
+                        Contrato {a.contratos.numero_contrato}
+                      </span>
+                    ) : null}
                   </p>
                   <p className="text-xs text-slate-400">
                     Fecha: {a.fecha_acta} • Vence custodia: {a.fecha_vencimiento_custodia}
@@ -928,3 +971,4 @@ export default function ModuloP005({ zonaActiva, usuario }) {
     </div>
   );
 }
+

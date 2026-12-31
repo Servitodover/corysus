@@ -7,7 +7,8 @@ import {
   SlidersHorizontal,
   ChevronDown,
   ChevronUp,
-  RotateCcw
+  RotateCcw,
+  CalendarRange
 } from 'lucide-react';
 import { exportarInformeEditable } from '../utils/exportarInformeEditable';
 
@@ -75,15 +76,19 @@ function normalizarPeriodoMmYyyy(raw) {
   return limpio.toUpperCase();
 }
 
-function compararPeriodoDesc(a, b) {
+function compararPeriodoAsc(a, b) {
   const parse = (p) => {
     const m = /^(\d{2})\s+(\d{4})$/.exec(String(p || '').trim());
-    return m ? Number(m[2]) * 100 + Number(m[1]) : -1;
+    return m ? Number(m[2]) * 100 + Number(m[1]) : 999999;
   };
   const va = parse(a);
   const vb = parse(b);
-  if (va !== vb) return vb - va;
-  return String(b || '').localeCompare(String(a || ''), 'es');
+  if (va !== vb) return va - vb;
+  return String(a || '').localeCompare(String(b || ''), 'es');
+}
+
+function compararPeriodoDesc(a, b) {
+  return compararPeriodoAsc(b, a);
 }
 
 function esOrdenAnulada(o) {
@@ -295,7 +300,11 @@ function GraficoPieArea({ urbanas, rurales, anuladas }) {
   );
 }
 
-export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
+export default function ModuloInformesActa({
+  ordenes = [],
+  zonaActiva,
+  contratoActivo = null
+}) {
   const hoyBogota = useMemo(() => obtenerHoyBogota(), []);
   const inicial = useMemo(
     () => rangoMes(hoyBogota.anio, hoyBogota.mes),
@@ -308,7 +317,6 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
   const [fechaDesde, setFechaDesde] = useState(inicial.inicio);
   const [fechaHasta, setFechaHasta] = useState(inicial.fin);
   const [filtroPeriodo, setFiltroPeriodo] = useState(`${hoyBogota.mes} ${hoyBogota.anio}`);
-  const [filtroContrato, setFiltroContrato] = useState('TODOS');
   const [mostrarParams, setMostrarParams] = useState(false);
   const [mostrarBase, setMostrarBase] = useState(false);
   const [exportando, setExportando] = useState(false);
@@ -336,8 +344,7 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
     setFechaDesde(base.inicio);
     setFechaHasta(base.fin);
     setFiltroPeriodo(`${hoyBogota.mes} ${hoyBogota.anio}`);
-    setFiltroContrato('TODOS');
-  }, [zonaActiva?.zona_id, hoyBogota.anio, hoyBogota.mes]);
+  }, [zonaActiva?.zona_id, contratoActivo?.id, hoyBogota.anio, hoyBogota.mes]);
 
   const periodosDisponibles = useMemo(() => {
     const set = new Set([`${hoyBogota.mes} ${hoyBogota.anio}`]);
@@ -350,22 +357,8 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
     return ['TODOS', ...Array.from(set).sort(compararPeriodoDesc)];
   }, [ordenes, hoyBogota.mes, hoyBogota.anio]);
 
-  const contratosDisponibles = useMemo(() => {
-    const set = new Set();
-    for (const o of ordenes) {
-      if (o?.contrato !== null && o?.contrato !== undefined && String(o.contrato).trim() !== '') {
-        set.add(String(o.contrato).trim());
-      }
-    }
-    return ['TODOS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))];
-  }, [ordenes]);
-
   const ordenesFiltradas = useMemo(() => {
     return ordenes.filter((o) => {
-      if (filtroContrato !== 'TODOS' && String(o?.contrato || '').trim() !== filtroContrato) {
-        return false;
-      }
-
       if (filtroPeriodo !== 'TODOS') {
         const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
         const perPag = obtenerPeriodoPagoMmYyyy(o);
@@ -382,13 +375,14 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
 
       return true;
     });
-  }, [ordenes, filtroContrato, filtroPeriodo, fechaDesde, fechaHasta]);
+  }, [ordenes, filtroPeriodo, fechaDesde, fechaHasta]);
 
-  const { filasCuadrilla, kpis } = useMemo(() => {
+  const { filasCuadrilla, desglosePeriodos, kpis, ultimoPeriodoCorte, esMultiperiodo } = useMemo(() => {
     const productosConPago = new Set();
     const productosConReconexion = new Set();
     const gruposSuspSeg = new Map();
     const efectivoPorOrden = new Map();
+    const zonaFallback = String(zonaActiva?.zona_id || 'SIN_ZONA').trim();
 
     ordenesFiltradas.forEach((o, idx) => {
       if (esOrdenAnulada(o)) return;
@@ -410,7 +404,7 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       }
 
       if (esSuspensionOSeguimiento(o)) {
-        const zona = o?.zona_id ? String(o.zona_id).trim() : '';
+        const zona = String(o?.zona_id || zonaFallback).trim();
         const periodo = obtenerPeriodoMesActa(o);
         const key = prod ? `Z_${zona}_PROD_${prod}_PER_${periodo}` : `ORD_${idOrden}`;
         if (!gruposSuspSeg.has(key)) gruposSuspSeg.set(key, []);
@@ -443,23 +437,39 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       });
 
       const ganadora = grupo[0];
-      const carteraRef = Math.max(0, ...grupo.map((x) => x.carteraRef));
       const pago = Math.max(0, ...grupo.map((x) => x.pago));
       const fin = Math.max(0, ...grupo.map((x) => x.fin));
 
       efectivoPorOrden.set(ganadora.idOrden, {
-        carteraRef,
+        carteraRef: ganadora.carteraRef,
         pago,
         fin,
         rec: pago + fin
       });
     }
 
+    // Desglose por período (MM YYYY) para evitar sumar carteras entre meses
+    const mapaPeriodos = new Map();
+    const asegurarPeriodo = (per) => {
+      const clave = per || 'SIN-PERIODO';
+      if (!mapaPeriodos.has(clave)) {
+        mapaPeriodos.set(clave, {
+          periodo: clave,
+          ordenes: 0,
+          cartera: 0,
+          pagos: 0,
+          financiado: 0,
+          recaudado: 0,
+          pctRecaudo: null
+        });
+      }
+      return mapaPeriodos.get(clave);
+    };
+
     const mapa = new Map();
     let totalUrb = 0;
     let totalRur = 0;
     let totalAnu = 0;
-    let totalCartera = 0;
     let totalPagos = 0;
     let totalFinanciado = 0;
     let totalRecaudado = 0;
@@ -497,8 +507,18 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       }
 
       const ef = efectivoPorOrden.get(idOrden) || { carteraRef: 0, pago: 0, fin: 0, rec: 0 };
-      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura) || 'SIN-PERIODO';
       const perPag = obtenerPeriodoPagoMmYyyy(o);
+
+      const pCar = asegurarPeriodo(perCar);
+      pCar.ordenes += 1;
+      pCar.cartera += ef.carteraRef;
+      pCar.financiado += ef.fin;
+      if (ef.pago > 0) {
+        const pPag = asegurarPeriodo(perPag || perCar);
+        pPag.pagos += ef.pago;
+      }
+
       const incluirCartera = filtroPeriodo === 'TODOS' || perCar === filtroPeriodo;
       const incluirPago = filtroPeriodo === 'TODOS' || perPag === filtroPeriodo;
 
@@ -509,7 +529,6 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       if (esSuspensionOSeguimiento(o)) {
         acc.totalSuspEjec += 1;
         acc.carteraEntregada += deudaEfectiva;
-        totalCartera += deudaEfectiva;
 
         const rural = esRural(o);
         if (rural) {
@@ -540,6 +559,21 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
       totalRecaudado += pagoEfectivo + finEfectivo;
     });
 
+    const listaPeriodos = Array.from(mapaPeriodos.values()).sort((a, b) =>
+      compararPeriodoAsc(a.periodo, b.periodo)
+    );
+    for (const p of listaPeriodos) {
+      p.recaudado = p.pagos + p.financiado;
+      p.pctRecaudo = p.cartera > 0 ? p.recaudado / p.cartera : null;
+    }
+
+    const multi = filtroPeriodo === 'TODOS' && listaPeriodos.length > 1;
+    const ultimoPer = listaPeriodos.length > 0 ? listaPeriodos[listaPeriodos.length - 1] : null;
+
+    const totalCarteraKpi = multi
+      ? ultimoPer?.cartera || 0
+      : listaPeriodos.reduce((s, p) => s + p.cartera, 0);
+
     const filas = Array.from(mapa.values()).sort(
       (a, b) => b.totalSuspEjec - a.totalSuspEjec || a.unidad.localeCompare(b.unidad, 'es')
     );
@@ -548,20 +582,23 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
 
     return {
       filasCuadrilla: filas,
+      desglosePeriodos: listaPeriodos,
+      ultimoPeriodoCorte: ultimoPer,
+      esMultiperiodo: multi,
       kpis: {
         totalOrdenes: ordenesFiltradas.length,
         totalUrb,
         totalRur,
         totalAnu,
-        totalCartera,
+        totalCartera: totalCarteraKpi,
         totalPagos,
         totalFinanciado,
         totalRecaudado,
-        pctRecaudo: totalCartera > 0 ? totalRecaudado / totalCartera : 0,
+        pctRecaudo: !multi && totalCarteraKpi > 0 ? totalRecaudado / totalCarteraKpi : null,
         metaNormalTotal
       }
     };
-  }, [ordenesFiltradas, filtroPeriodo, diasHabiles, factorNormal]);
+  }, [ordenesFiltradas, filtroPeriodo, diasHabiles, factorNormal, zonaActiva?.zona_id]);
 
   const totalesTabla = useMemo(() => {
     return filasCuadrilla.reduce(
@@ -619,7 +656,7 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
         fechaDesde,
         fechaHasta,
         periodo: filtroPeriodo,
-        contrato: filtroContrato,
+        contrato: contratoActivo?.numero_contrato || 'TODOS',
         filasCuadrilla,
         ordenesFiltradas,
         parametros: {
@@ -645,8 +682,13 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
               Informes de Acta — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-xs text-slate-400">
-              Período: <strong className="text-slate-200">{filtroPeriodo}</strong> • Contrato:{' '}
-              <strong className="text-slate-200">{filtroContrato}</strong> •{' '}
+              Contrato comercial:{' '}
+              <strong className="text-indigo-300">
+                {contratoActivo
+                  ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
+                  : 'Todos los contratos'}
+              </strong>{' '}
+              • Período: <strong className="text-slate-200">{filtroPeriodo}</strong> •{' '}
               {kpis.totalOrdenes.toLocaleString('es-CO')} órdenes base
             </p>
           </div>
@@ -693,7 +735,7 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs pt-3 border-t border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs pt-3 border-t border-slate-800">
           <div>
             <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
             <select
@@ -714,22 +756,7 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
             >
               {periodosDisponibles.map((p) => (
                 <option key={p} value={p}>
-                  {p === 'TODOS' ? 'Todos (rango fechas)' : p}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">Contrato</label>
-            <select
-              value={filtroContrato}
-              onChange={(e) => setFiltroContrato(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
-            >
-              {contratosDisponibles.map((c) => (
-                <option key={c} value={c}>
-                  {c === 'TODOS' ? 'Todos los contratos' : c}
+                  {p === 'TODOS' ? 'Todos (cuenta de cobro)' : p}
                 </option>
               ))}
             </select>
@@ -767,8 +794,9 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
             <input
               type="date"
               value={fechaDesde}
+              disabled={filtroPeriodo !== 'TODOS'}
               onChange={(e) => setFechaDesde(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             />
           </div>
 
@@ -777,18 +805,16 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
             <input
               type="date"
               value={fechaHasta}
+              disabled={filtroPeriodo !== 'TODOS'}
               onChange={(e) => setFechaHasta(e.target.value)}
-              className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
+              className="w-full bg-slate-800 border border-slate-700 disabled:opacity-50 rounded-lg px-2.5 py-1.5 text-white"
             />
           </div>
 
           <div className="flex items-end">
             <button
               type="button"
-              onClick={() => {
-                setFiltroContrato('TODOS');
-                aplicarMes(hoyBogota.anio, hoyBogota.mes);
-              }}
+              onClick={() => aplicarMes(hoyBogota.anio, hoyBogota.mes)}
               className="w-full inline-flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-200 cursor-pointer"
             >
               <RotateCcw size={13} /> Mes actual
@@ -842,6 +868,56 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
         )}
       </div>
 
+      {/* Cuadro resumen por período (multiperíodo) */}
+      {desglosePeriodos.length > 1 && (
+        <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
+              <CalendarRange size={15} /> Desglose por Período (sin sumar carteras entre meses)
+            </span>
+            <span className="text-slate-400">{desglosePeriodos.length} período(s)</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-800/80 text-slate-300 uppercase">
+                <tr>
+                  <th className="p-2.5">Período</th>
+                  <th className="p-2.5 text-right">Órdenes</th>
+                  <th className="p-2.5 text-right">Cartera</th>
+                  <th className="p-2.5 text-right">Caja (Pagos)</th>
+                  <th className="p-2.5 text-right">Financiación</th>
+                  <th className="p-2.5 text-right">Recaudado</th>
+                  <th className="p-2.5 text-right">% Recaudo</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {desglosePeriodos.map((p) => (
+                  <tr key={p.periodo} className="hover:bg-slate-800/40">
+                    <td className="p-2.5 font-mono text-indigo-300">{p.periodo}</td>
+                    <td className="p-2.5 text-right font-mono">{p.ordenes}</td>
+                    <td className="p-2.5 text-right font-mono text-amber-300">
+                      {formatoCOP.format(p.cartera)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-emerald-300">
+                      {formatoCOP.format(p.pagos)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-indigo-300">
+                      {formatoCOP.format(p.financiado)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono text-emerald-400">
+                      {formatoCOP.format(p.recaudado)}
+                    </td>
+                    <td className="p-2.5 text-right font-mono">
+                      {p.pctRecaudo !== null ? `${(p.pctRecaudo * 100).toFixed(1)}%` : 'N/D'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -854,7 +930,11 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
           </p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Cartera Entregada</p>
+          <p className="text-xs text-slate-400">
+            {esMultiperiodo
+              ? `Cartera (Corte ${ultimoPeriodoCorte?.periodo || '-'})`
+              : 'Cartera Entregada'}
+          </p>
           <p className="text-xl font-bold text-amber-300 font-mono mt-1">
             {formatoCOP.format(kpis.totalCartera)}
           </p>
@@ -872,10 +952,12 @@ export default function ModuloInformesActa({ ordenes = [], zonaActiva }) {
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400">% Recaudo Periodo</p>
           <p className="text-xl font-bold text-cyan-400 font-mono mt-1">
-            {(kpis.pctRecaudo * 100).toFixed(1)}%
+            {kpis.pctRecaudo !== null ? `${(kpis.pctRecaudo * 100).toFixed(1)}%` : 'N/D'}
           </p>
           <p className="text-[11px] text-slate-400 mt-1">
-            Meta normal: {kpis.metaNormalTotal.toFixed(0)} act.
+            {esMultiperiodo
+              ? 'Ver por período arriba'
+              : `Meta normal: ${kpis.metaNormalTotal.toFixed(0)} act.`}
           </p>
         </div>
       </div>

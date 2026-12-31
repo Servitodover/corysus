@@ -52,6 +52,20 @@ function esOrdenAnulada(o) {
   return estado.includes('ANUL') || causal.includes('ANULAD');
 }
 
+function perteneceAContratoComercial(o, contratoActivo) {
+  if (!contratoActivo) return true;
+  if (o?.contrato_id && contratoActivo.id) {
+    return String(o.contrato_id) === String(contratoActivo.id);
+  }
+  const ref = extraerFechaISO(o?.fecha_legalizacion || o?.fecha_asignacion);
+  if (!ref) return true;
+  const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
+}
+
 function obtenerValorResponsablePdf(o, criterio) {
   if (criterio === 'NOMBRE_TECNICO') {
     const tec = String(o.nombre_tecnico || '').trim();
@@ -101,7 +115,11 @@ function esOrdenCerradaRealizada(o) {
   return estado.includes('CERRAD') && Boolean(o.fecha_legalizacion);
 }
 
-export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
+export default function ModuloFoliacion({
+  ordenes = [],
+  zonaActiva,
+  contratoActivo = null
+}) {
   const hoyBogota = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 
   const [fechaDesde, setFechaDesde] = useState(hoyBogota);
@@ -118,7 +136,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
   useEffect(() => {
     if (!zonaActiva?.zona_id) return;
     cargarOrdenesLegalizadas();
-  }, [zonaActiva?.zona_id, fechaDesde, fechaHasta, ordenes]);
+  }, [zonaActiva?.zona_id, contratoActivo?.id, fechaDesde, fechaHasta, ordenes]);
 
   async function cargarOrdenesLegalizadas() {
     setCargando(true);
@@ -137,7 +155,7 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_legalizacion'
+            'order_id, contrato_id, contrato, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_legalizacion'
           )
           .eq('zona_id', zonaActiva.zona_id)
           .not('fecha_legalizacion', 'is', null)
@@ -159,11 +177,13 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
 
       const mapaUnicos = new Map();
       for (const item of acumulado) {
+        if (!perteneceAContratoComercial(item, contratoActivo)) continue;
         mapaUnicos.set(String(item.order_id), item);
       }
 
       for (const o of ordenes || []) {
         if (o.zona_id && zonaActiva?.zona_id && o.zona_id !== zonaActiva.zona_id) continue;
+        if (!perteneceAContratoComercial(o, contratoActivo)) continue;
         if (!o.fecha_legalizacion) continue;
         const isoLeg = extraerFechaISO(o.fecha_legalizacion);
         if (!isoLeg) continue;
@@ -182,7 +202,9 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       setOrdenesFoliacion(activas);
     } catch (err) {
       console.error('Error cargando órdenes legalizadas para foliación:', err);
-      const respaldo = (ordenes || []).filter((o) => !esOrdenAnulada(o));
+      const respaldo = (ordenes || []).filter(
+        (o) => !esOrdenAnulada(o) && perteneceAContratoComercial(o, contratoActivo)
+      );
       setAnuladasOmitidas((ordenes || []).length - respaldo.length);
       setOrdenesFoliacion(respaldo);
     } finally {
@@ -263,6 +285,10 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
     const etiquetaColumnaResp =
       criterioResponsable === 'NOMBRE_TECNICO' ? 'NOMBRE_TECNICO' : 'DESUNIDAD';
 
+    const lineaContrato = contratoActivo
+      ? `CONTRATO COMERCIAL: ${contratoActivo.numero_contrato}  |  VIGENCIA: ${String(contratoActivo.fecha_inicio || '').slice(0, 10)} A ${String(contratoActivo.fecha_fin || '').slice(0, 10)}`
+      : 'CONTRATO COMERCIAL: TODOS';
+
     const porDia = new Map();
     limpias.forEach((o) => {
       if (!porDia.has(o._fechaISO)) porDia.set(o._fechaISO, []);
@@ -300,8 +326,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
       });
 
       autoTable(doc, {
-        startY: 16,
-        margin: { top: 22, left: 10, right: 10, bottom: 12 },
+        startY: 22,
+        margin: { top: 26, left: 10, right: 10, bottom: 12 },
         head: [['NRO_ORDEN', 'CONTRATO', etiquetaColumnaResp, 'ACTIVIDAD', 'FOLIO', 'FECHA']],
         body: filasTabla,
         theme: 'grid',
@@ -334,13 +360,23 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
           doc.setFontSize(11);
           doc.setTextColor(0, 0, 0);
           doc.text(tituloDia, 108, 11, { align: 'center' });
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(8.5);
+          doc.setTextColor(55, 65, 81);
+          doc.text(lineaContrato, 108, 16.5, { align: 'center' });
         }
       });
     }
 
     const sufijoCriterio = criterioResponsable === 'NOMBRE_TECNICO' ? 'TECNICO' : 'DESUNIDAD';
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
-    doc.save(`${config.archivo}_${sufijoCriterio}_${zonaSlug}_${fechaDesde}_a_${fechaHasta}.pdf`);
+    const contratoSlug = contratoActivo?.numero_contrato
+      ? String(contratoActivo.numero_contrato).replace(/[^a-zA-Z0-9]+/g, '_')
+      : 'TODOS';
+    doc.save(
+      `${config.archivo}_${contratoSlug}_${sufijoCriterio}_${zonaSlug}_${fechaDesde}_a_${fechaHasta}.pdf`
+    );
   }
 
   function descargarTodosLosArchivos() {
@@ -370,7 +406,13 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
               Foliación de Actas por Fecha de Legalización — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Consulta directa por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>: Suspensiones (incluye seguimientos), Reconexiones y Visitas de Recuperación de Cartera.
+              Contrato comercial:{' '}
+              <strong className="text-indigo-300">
+                {contratoActivo
+                  ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio || '').slice(0, 10)} a ${String(contratoActivo.fecha_fin || '').slice(0, 10)})`
+                  : 'Todos los contratos'}
+              </strong>{' '}
+              • Consulta por <strong>fecha_legalizacion</strong> sobre órdenes <strong>Cerrada</strong>.
             </p>
           </div>
 
@@ -569,7 +611,8 @@ export default function ModuloFoliacion({ ordenes = [], zonaActiva }) {
         <CheckCircle2 size={16} className="text-emerald-400 shrink-0 mt-0.5" />
         <div>
           Grupos organizados por <strong className="text-slate-200">fecha_legalizacion</strong> sobre órdenes en estado{' '}
-          <strong className="text-slate-200">Cerrada</strong>, consultadas directamente para el rango seleccionado y ordenadas por <strong className="text-slate-200">NRO_ORDEN</strong>.
+          <strong className="text-slate-200">Cerrada</strong>, filtradas por el contrato comercial activo y ordenadas por{' '}
+          <strong className="text-slate-200">NRO_ORDEN</strong>.
         </div>
       </div>
     </div>

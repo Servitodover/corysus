@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import {
   Building2,
@@ -14,7 +14,8 @@ import {
   RefreshCw,
   CheckCircle2,
   XCircle,
-  Lock
+  Lock,
+  Filter
 } from 'lucide-react';
 
 const SUPERADMIN_EMAIL = 'edgardogcz@gmail.com';
@@ -35,7 +36,7 @@ const cardClass = 'bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-sm
 export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra }) {
   const esSuperAdmin = (userEmail || '').trim().toLowerCase() === SUPERADMIN_EMAIL;
 
-  const [subTab, setSubTab] = useState('empresas');
+  const [subTab, setSubTab] = useState('contratos');
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
@@ -45,6 +46,10 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
   const [contratos, setContratos] = useState([]);
   const [cuadrillas, setCuadrillas] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
+
+  // Filtros jerárquicos en la vista maestra: Empresa -> Contrato
+  const [filtroEmpresaId, setFiltroEmpresaId] = useState('');
+  const [filtroContratoId, setFiltroContratoId] = useState('');
 
   const [editId, setEditId] = useState(null);
 
@@ -136,8 +141,72 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
     }
   }, [esSuperAdmin]);
 
+  // Contratos disponibles según la empresa seleccionada en la barra superior
+  const contratosDisponiblesFiltro = useMemo(() => {
+    if (!filtroEmpresaId) return contratos;
+    return contratos.filter((c) => c.empresa_id === filtroEmpresaId);
+  }, [contratos, filtroEmpresaId]);
+
+  const contratoSeleccionado = useMemo(
+    () => contratos.find((c) => c.id === filtroContratoId) || null,
+    [contratos, filtroContratoId]
+  );
+
+  // Al cambiar empresa en la barra superior, limpiar contrato si no pertenece a esa empresa
+  useEffect(() => {
+    if (filtroContratoId && contratoSeleccionado && filtroEmpresaId && contratoSeleccionado.empresa_id !== filtroEmpresaId) {
+      setFiltroContratoId('');
+    }
+  }, [filtroEmpresaId, filtroContratoId, contratoSeleccionado]);
+
+  // Listas filtradas para cada grilla
+  const empresasFiltradas = useMemo(() => {
+    if (!filtroEmpresaId) return empresas;
+    return empresas.filter((e) => e.id === filtroEmpresaId);
+  }, [empresas, filtroEmpresaId]);
+
+  const zonasFiltradas = useMemo(() => {
+    let lista = zonas;
+    if (filtroEmpresaId) lista = lista.filter((z) => z.empresa_id === filtroEmpresaId);
+    if (contratoSeleccionado) lista = lista.filter((z) => z.id === contratoSeleccionado.zona_id);
+    return lista;
+  }, [zonas, filtroEmpresaId, contratoSeleccionado]);
+
+  const contratosFiltrados = useMemo(() => {
+    let lista = contratos;
+    if (filtroEmpresaId) lista = lista.filter((c) => c.empresa_id === filtroEmpresaId);
+    if (filtroContratoId) lista = lista.filter((c) => c.id === filtroContratoId);
+    return lista;
+  }, [contratos, filtroEmpresaId, filtroContratoId]);
+
+  const cuadrillasFiltradas = useMemo(() => {
+    let lista = cuadrillas;
+    if (contratoSeleccionado) {
+      return lista.filter((c) => c.zona_id === contratoSeleccionado.zona_id);
+    }
+    if (filtroEmpresaId) {
+      const idsZonasEmpresa = new Set(zonas.filter((z) => z.empresa_id === filtroEmpresaId).map((z) => z.id));
+      return lista.filter((c) => idsZonasEmpresa.has(c.zona_id));
+    }
+    return lista;
+  }, [cuadrillas, zonas, filtroEmpresaId, contratoSeleccionado]);
+
+  const usuariosFiltrados = useMemo(() => {
+    let lista = usuarios;
+    if (filtroEmpresaId) {
+      lista = lista.filter((u) => !u.empresa_id || u.empresa_id === filtroEmpresaId);
+    }
+    if (contratoSeleccionado) {
+      lista = lista.filter((u) => !u.zona_id || u.zona_id === contratoSeleccionado.zona_id);
+    }
+    return lista;
+  }, [usuarios, filtroEmpresaId, contratoSeleccionado]);
+
   const limpiarFormularios = () => {
     setEditId(null);
+    const empBase = filtroEmpresaId || empresas[0]?.id || '';
+    const zonaBase = contratoSeleccionado?.zona_id || zonasFiltradas[0]?.id || zonas[0]?.id || '';
+
     setFormEmpresa({
       nit: '',
       razon_social: '',
@@ -148,15 +217,15 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
       activa: true
     });
     setFormZona({
-      empresa_id: empresas[0]?.id || '',
+      empresa_id: empBase,
       codigo_zona: '',
       nombre: '',
       operating_zone_id_oracle: '',
       activa: true
     });
     setFormContrato({
-      empresa_id: empresas[0]?.id || '',
-      zona_id: zonas[0]?.id || '',
+      empresa_id: empBase,
+      zona_id: zonaBase,
       numero_contrato: '',
       nombre_contrato: '',
       fecha_inicio: '',
@@ -164,7 +233,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
       activo: true
     });
     setFormCuadrilla({
-      zona_id: zonas[0]?.id || '',
+      zona_id: zonaBase,
       codigo_cuadrilla: '',
       nombre: '',
       lider_nombre: '',
@@ -177,11 +246,27 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
       email: '',
       nombre_completo: '',
       rol: 'OPERADOR',
-      empresa_id: empresas[0]?.id || '',
-      zona_id: '',
+      empresa_id: empBase,
+      zona_id: contratoSeleccionado?.zona_id || '',
       activo: true
     });
   };
+
+  // Sincronizar valores por defecto en los formularios cuando no se está editando
+  useEffect(() => {
+    if (editId) return;
+    const empBase = filtroEmpresaId || empresas[0]?.id || '';
+    const zonaBase = contratoSeleccionado?.zona_id || zonasFiltradas[0]?.id || zonas[0]?.id || '';
+
+    setFormZona((prev) => ({ ...prev, empresa_id: empBase }));
+    setFormContrato((prev) => ({ ...prev, empresa_id: empBase, zona_id: zonaBase }));
+    setFormCuadrilla((prev) => ({ ...prev, zona_id: zonaBase }));
+    setFormUsuario((prev) => ({
+      ...prev,
+      empresa_id: empBase,
+      zona_id: contratoSeleccionado?.zona_id || ''
+    }));
+  }, [filtroEmpresaId, filtroContratoId, contratoSeleccionado, editId, empresas, zonas, zonasFiltradas]);
 
   const cambiarSubTab = (nuevoTab) => {
     setSubTab(nuevoTab);
@@ -286,6 +371,10 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
 
   const guardarContrato = async (e) => {
     e.preventDefault();
+    if (formContrato.fecha_inicio && formContrato.fecha_fin && formContrato.fecha_fin < formContrato.fecha_inicio) {
+      mostrarAlerta('error', 'La fecha fin contractual no puede ser menor a la fecha de inicio.');
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -417,6 +506,11 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
       if (error) throw error;
       mostrarAlerta('ok', 'Registro eliminado.');
       if (editId === id) limpiarFormularios();
+      if (tabla === 'contratos' && filtroContratoId === id) setFiltroContratoId('');
+      if (tabla === 'empresas' && filtroEmpresaId === id) {
+        setFiltroEmpresaId('');
+        setFiltroContratoId('');
+      }
       await notificarCambio();
     } catch (err) {
       mostrarAlerta(
@@ -431,10 +525,14 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
     return emp ? emp.nombre_comercial || emp.razon_social : '—';
   };
 
+  const getZonaObj = (id) => zonas.find((item) => item.id === id) || null;
+
   const getZonaNombre = (id) => {
-    const z = zonas.find((item) => item.id === id);
+    const z = getZonaObj(id);
     return z ? `${z.nombre} (${z.codigo_zona})` : '—';
   };
+
+  const zonaDelContratoSel = contratoSeleccionado ? getZonaObj(contratoSeleccionado.zona_id) : null;
 
   return (
     <div className="space-y-6 text-slate-100">
@@ -447,7 +545,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
             Empresas, Zonas, Contratos, Cuadrillas y Usuarios Autorizados
           </h1>
           <p className="text-xs text-slate-400 mt-1">
-            Control de fechas de inicio por contrato y cuadrillas activas para la sincronización de Oracle CEDENAR.
+            Control de fechas de inicio y fin por contrato comercial y cuadrillas activas para la sincronización de Oracle CEDENAR.
           </p>
         </div>
         <button
@@ -459,6 +557,115 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
           <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           Actualizar Catálogos
         </button>
+      </div>
+
+      {/* Selector jerárquico: Primero Empresa, luego Contrato */}
+      <div className={`${cardClass} space-y-4 border-blue-900/50 bg-slate-900/95`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-blue-300">
+            <Filter className="w-4 h-4" />
+            Organizar por Empresa y Contrato Comercial
+          </div>
+          {(filtroEmpresaId || filtroContratoId) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFiltroEmpresaId('');
+                setFiltroContratoId('');
+              }}
+              className="text-xs text-slate-400 hover:text-white cursor-pointer"
+            >
+              Ver todos los registros
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className={labelClass}>1. Seleccione la Empresa</label>
+            <select
+              value={filtroEmpresaId}
+              onChange={(e) => {
+                setFiltroEmpresaId(e.target.value);
+                setFiltroContratoId('');
+              }}
+              className={inputClass}
+            >
+              <option value="">Todas las empresas ({empresas.length})</option>
+              {empresas.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.nombre_comercial || e.razon_social} — NIT {e.nit}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className={labelClass}>2. Seleccione el Contrato</label>
+            <select
+              value={filtroContratoId}
+              onChange={(e) => setFiltroContratoId(e.target.value)}
+              className={inputClass}
+            >
+              <option value="">Todos los contratos ({contratosDisponiblesFiltro.length})</option>
+              {contratosDisponiblesFiltro.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.numero_contrato} — {c.nombre_contrato} ({c.fecha_inicio} a {c.fecha_fin})
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {contratoSeleccionado && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-3 border-t border-slate-800 text-xs">
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
+              <span className="text-slate-400 block">Contrato</span>
+              <span className="font-mono font-bold text-blue-400 text-sm">
+                {contratoSeleccionado.numero_contrato}
+              </span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 lg:col-span-2">
+              <span className="text-slate-400 block">Objeto / Nombre</span>
+              <span className="font-semibold text-white">
+                {contratoSeleccionado.nombre_contrato}
+              </span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
+              <span className="text-slate-400 block">Empresa / Zona</span>
+              <span className="font-semibold text-slate-200 block">
+                {getEmpresaNombre(contratoSeleccionado.empresa_id)}
+              </span>
+              <span className="text-slate-400">
+                {zonaDelContratoSel ? `${zonaDelContratoSel.nombre} (Oracle: ${zonaDelContratoSel.operating_zone_id_oracle ?? '—'})` : '—'}
+              </span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
+              <span className="text-slate-400 block">Vigencia</span>
+              <span className="font-mono text-emerald-400 block">{contratoSeleccionado.fecha_inicio}</span>
+              <span className="font-mono text-slate-300">{contratoSeleccionado.fecha_fin}</span>
+            </div>
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 flex flex-col justify-between">
+              <div>
+                <span className="text-slate-400 block">Estado / Cuadrillas</span>
+                <span className={contratoSeleccionado.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                  {contratoSeleccionado.activo ? 'Activo' : 'Inactivo'}
+                </span>
+                <span className="text-slate-400 ml-2">({cuadrillasFiltradas.length} cuadr.)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubTab('contratos');
+                  editarContrato(contratoSeleccionado);
+                }}
+                className="text-blue-400 hover:text-blue-300 font-semibold text-left mt-1 cursor-pointer"
+              >
+                Editar este contrato →
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {mensaje.texto && (
@@ -611,7 +818,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {empresas.map((emp) => (
+                {empresasFiltradas.map((emp) => (
                   <tr key={emp.id} className="hover:bg-slate-800/40">
                     <td className="p-3 font-mono text-slate-200">{emp.nit}</td>
                     <td className="p-3 font-semibold text-white">{emp.razon_social}</td>
@@ -753,7 +960,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {zonas.map((z) => (
+                {zonasFiltradas.map((z) => (
                   <tr key={z.id} className="hover:bg-slate-800/40">
                     <td className="p-3 text-slate-200">{getEmpresaNombre(z.empresa_id)}</td>
                     <td className="p-3 font-mono text-slate-300">{z.codigo_zona}</td>
@@ -811,7 +1018,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <select
                   required
                   value={formContrato.empresa_id}
-                  onChange={(e) => setFormContrato({ ...formContrato, empresa_id: e.target.value })}
+                  onChange={(e) => setFormContrato({ ...formContrato, empresa_id: e.target.value, zona_id: '' })}
                   className={inputClass}
                 >
                   <option value="">Seleccione empresa...</option>
@@ -917,8 +1124,17 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {contratos.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-800/40">
+                {contratosFiltrados.map((c) => (
+                  <tr
+                    key={c.id}
+                    onClick={() => {
+                      setFiltroEmpresaId(c.empresa_id);
+                      setFiltroContratoId(c.id);
+                    }}
+                    className={`cursor-pointer hover:bg-slate-800/40 ${
+                      filtroContratoId === c.id ? 'bg-blue-950/30' : ''
+                    }`}
+                  >
                     <td className="p-3 text-slate-200">{getEmpresaNombre(c.empresa_id)}</td>
                     <td className="p-3 text-slate-300">{getZonaNombre(c.zona_id)}</td>
                     <td className="p-3 font-mono font-bold text-blue-400">{c.numero_contrato}</td>
@@ -932,7 +1148,10 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                         {c.activo ? 'Activo' : 'Inactivo'}
                       </span>
                     </td>
-                    <td className="p-3 text-right space-x-2">
+                    <td
+                      className="p-3 text-right space-x-2"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
                         onClick={() => editarContrato(c)}
@@ -983,7 +1202,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                   className={inputClass}
                 >
                   <option value="">Seleccione zona...</option>
-                  {zonas.map((z) => (
+                  {zonasFiltradas.map((z) => (
                     <option key={z.id} value={z.id}>
                       {z.nombre} ({getEmpresaNombre(z.empresa_id)})
                     </option>
@@ -1089,7 +1308,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {cuadrillas.map((c) => (
+                {cuadrillasFiltradas.map((c) => (
                   <tr key={c.id} className="hover:bg-slate-800/40">
                     <td className="p-3 text-slate-200">{getZonaNombre(c.zona_id)}</td>
                     <td className="p-3 font-mono text-slate-300">{c.codigo_cuadrilla}</td>
@@ -1184,7 +1403,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <label className={labelClass}>Empresa Asignada</label>
                 <select
                   value={formUsuario.empresa_id}
-                  onChange={(e) => setFormUsuario({ ...formUsuario, empresa_id: e.target.value })}
+                  onChange={(e) => setFormUsuario({ ...formUsuario, empresa_id: e.target.value, zona_id: '' })}
                   className={inputClass}
                 >
                   <option value="">Todas / Sin restricción</option>
@@ -1248,7 +1467,7 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {usuarios.map((u) => (
+                {usuariosFiltrados.map((u) => (
                   <tr key={u.id} className="hover:bg-slate-800/40">
                     <td className="p-3 font-mono font-semibold text-white">{u.email}</td>
                     <td className="p-3 text-slate-200">{u.nombre_completo}</td>

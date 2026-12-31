@@ -59,6 +59,22 @@ function extraerFechaBogotaISO(valor) {
   return d.toLocaleDateString('sv-SE', { timeZone: 'America/Bogota' });
 }
 
+function perteneceAContratoComercial(o, contratoActivo) {
+  if (!contratoActivo) return true;
+  if (o?.contrato_id && contratoActivo.id) {
+    return String(o.contrato_id) === String(contratoActivo.id);
+  }
+  const ref = extraerFechaBogotaISO(
+    o?.fecha_cambio_unidad || o?.fecha_asignacion || o?.fecha_legalizacion
+  );
+  if (!ref) return true;
+  const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
+}
+
 function obtenerNombreCuadrillaCanonico(o) {
   const candidatos = [o.desunidad, o.nombre_tecnico, o.usuario_legaliza]
     .map((v) => String(v || '').trim())
@@ -177,7 +193,8 @@ export default function ModuloSectorizacionFT005({
   zonaActiva,
   empresaActiva,
   usuarioConectado,
-  contrato = 'CONTRATO 702 DE 2026'
+  contratoActivo = null,
+  contrato = null
 }) {
   const hoyLocal = useMemo(
     () => new Date().toLocaleDateString('sv-SE', { timeZone: 'America/Bogota' }),
@@ -191,6 +208,22 @@ export default function ModuloSectorizacionFT005({
   const [cargando, setCargando] = useState(false);
   const [generandoPdf, setGenerandoPdf] = useState(false);
   const [errorCarga, setErrorCarga] = useState('');
+
+  const etiquetaContrato = useMemo(() => {
+    if (contratoActivo?.numero_contrato) {
+      const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+      const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+      return ini && fin
+        ? `${contratoActivo.numero_contrato} (${ini} a ${fin})`
+        : String(contratoActivo.numero_contrato);
+    }
+    return contrato || 'TODOS LOS CONTRATOS';
+  }, [contratoActivo, contrato]);
+
+  const slugContrato = useMemo(() => {
+    const base = contratoActivo?.numero_contrato || contrato || 'TODOS';
+    return String(base).replace(/[^a-zA-Z0-9]+/g, '_');
+  }, [contratoActivo, contrato]);
 
   const infoEmpresa = useMemo(() => resolverLogoEmpresa(empresaActiva), [empresaActiva]);
 
@@ -219,7 +252,8 @@ export default function ModuloSectorizacionFT005({
 
     const inicioDia = `${fechaSeleccionada}T00:00:00.000-05:00`;
     const finDia = `${fechaSeleccionada}T23:59:59.999-05:00`;
-    const columnaFecha = campoFecha === 'fecha_asignacion' ? 'fecha_asignacion' : 'fecha_cambio_unidad';
+    const columnaFecha =
+      campoFecha === 'fecha_asignacion' ? 'fecha_asignacion' : 'fecha_cambio_unidad';
 
     try {
       const acumulado = [];
@@ -231,7 +265,7 @@ export default function ModuloSectorizacionFT005({
         let query = supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad'
+            'order_id, zona_id, contrato_id, zona_operativa_desc, contrato, producto, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, fecha_cambio_unidad'
           )
           .gte(columnaFecha, inicioDia)
           .lte(columnaFecha, finDia)
@@ -254,8 +288,9 @@ export default function ModuloSectorizacionFT005({
         }
       }
 
-      const activas = acumulado.filter((o) => !esOrdenAnulada(o));
-      setAnuladasOmitidas(acumulado.length - activas.length);
+      const enContrato = acumulado.filter((o) => perteneceAContratoComercial(o, contratoActivo));
+      const activas = enContrato.filter((o) => !esOrdenAnulada(o));
+      setAnuladasOmitidas(enContrato.length - activas.length);
       setRegistrosFecha(activas);
     } catch (err) {
       console.error('Error cargando sectorización por fecha para FT-OP-005:', err);
@@ -263,6 +298,7 @@ export default function ModuloSectorizacionFT005({
 
       const respaldoLocal = (ordenes || []).filter((o) => {
         if (esOrdenAnulada(o)) return false;
+        if (!perteneceAContratoComercial(o, contratoActivo)) return false;
         const refFecha = o[columnaFecha] || o.fecha_cambio_unidad || o.fecha_asignacion;
         const fRef = extraerFechaBogotaISO(refFecha);
         const coincideFecha = fRef === fechaSeleccionada;
@@ -278,7 +314,7 @@ export default function ModuloSectorizacionFT005({
 
   useEffect(() => {
     cargarAsignacionesPorFecha();
-  }, [zonaActiva?.zona_id, zonaActiva?.id, fechaSeleccionada, campoFecha]);
+  }, [zonaActiva?.zona_id, zonaActiva?.id, contratoActivo?.id, fechaSeleccionada, campoFecha]);
 
   const filasSectorizacion = useMemo(() => {
     const mapaCuadrillas = new Map();
@@ -339,7 +375,7 @@ export default function ModuloSectorizacionFT005({
         'ZONA:',
         zonaNombre,
         'CONTRATO:',
-        contrato,
+        etiquetaContrato,
         'RESPONSABLE:',
         nombreResponsable
       ],
@@ -398,7 +434,7 @@ export default function ModuloSectorizacionFT005({
     XLSX.utils.book_append_sheet(wb, ws, 'FT-OP-005_Sectorizacion');
 
     const zonaSlug = String(zonaNombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
-    XLSX.writeFile(wb, `FT_OP_005_${zonaSlug}_${fechaSeleccionada || 'HOY'}.xlsx`);
+    XLSX.writeFile(wb, `FT_OP_005_${slugContrato}_${zonaSlug}_${fechaSeleccionada || 'HOY'}.xlsx`);
   }
 
   async function descargarPdfCliente() {
@@ -502,14 +538,14 @@ export default function ModuloSectorizacionFT005({
           doc.rect(10, 27, 259.9, 8);
           doc.setFontSize(8);
           doc.text(`${etiquetaCriterio}: ${fechaFmt}`, 13, 32);
-          doc.text(`ZONA: ${zonaNombre}`, 78, 32, { maxWidth: 66 });
-          doc.text(`CONTRATO: ${contrato}`, 148, 32, { maxWidth: 52 });
-          doc.text(`RESPONSABLE: ${nombreResponsable}`, 203, 32, { maxWidth: 65 });
+          doc.text(`ZONA: ${zonaNombre}`, 74, 32, { maxWidth: 52 });
+          doc.text(`CONTRATO: ${etiquetaContrato}`, 128, 32, { maxWidth: 82 });
+          doc.text(`RESPONSABLE: ${nombreResponsable}`, 212, 32, { maxWidth: 57 });
         }
       });
 
       const zonaSlug = String(zonaNombre).replace(/[^a-zA-Z0-9]+/g, '_');
-      doc.save(`FT_OP_005_${zonaSlug}_${fechaSeleccionada || 'HOY'}.pdf`);
+      doc.save(`FT_OP_005_${slugContrato}_${zonaSlug}_${fechaSeleccionada || 'HOY'}.pdf`);
     } finally {
       setGenerandoPdf(false);
     }
@@ -548,6 +584,13 @@ export default function ModuloSectorizacionFT005({
               <Building2 size={12} /> Empresa Activa
             </span>
             <span className="font-semibold text-white">{infoEmpresa.nombre}</span>
+          </div>
+
+          <div className="text-slate-300">
+            <span className="block text-slate-400 text-[11px] text-slate-400">
+              Contrato Comercial
+            </span>
+            <span className="font-semibold text-indigo-300">{etiquetaContrato}</span>
           </div>
 
           <div className="text-slate-300">

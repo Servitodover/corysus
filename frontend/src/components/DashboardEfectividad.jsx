@@ -155,7 +155,27 @@ function formatearPct(num) {
   return `${Math.max(0, Math.min(100, num)).toFixed(1)}%`;
 }
 
-export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
+function perteneceAContratoComercial(o, contratoActivo) {
+  if (!contratoActivo) return true;
+  if (o?.contrato_id && contratoActivo.id) {
+    return String(o.contrato_id) === String(contratoActivo.id);
+  }
+  const ref = extraerFechaISO(
+    o?.fecha_asignacion || o?.fecha_legalizacion || o?.fecha_cambio_estado
+  );
+  if (!ref) return true;
+  const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
+}
+
+export default function DashboardEfectividad({
+  ordenes = [],
+  zonaActiva,
+  contratoActivo = null
+}) {
   const [registrosZona, setRegistrosZona] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [errorCarga, setErrorCarga] = useState('');
@@ -187,7 +207,7 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
         const { data, error } = await supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, producto, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+            'order_id, zona_id, contrato_id, producto, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
           )
           .eq('zona_id', zonaId)
           .order('order_id', { ascending: true })
@@ -215,10 +235,18 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
   }
 
   useEffect(() => {
+    setDesde('');
+    setHasta('');
+    setFiltroResponsable('TODOS');
+    setFiltroCausal('TODAS');
     cargarTodosLosRegistros();
-  }, [zonaActiva?.zona_id, zonaActiva?.id]);
+  }, [zonaActiva?.zona_id, zonaActiva?.id, contratoActivo?.id]);
 
-  const fuenteCompleta = registrosZona.length > 0 ? registrosZona : ordenes;
+  const fuenteCompleta = useMemo(() => {
+    const base = registrosZona.length > 0 ? registrosZona : ordenes;
+    if (!contratoActivo) return base;
+    return base.filter((o) => perteneceAContratoComercial(o, contratoActivo));
+  }, [registrosZona, ordenes, contratoActivo]);
 
   const totalAnuladasZona = useMemo(
     () => fuenteCompleta.filter((o) => esOrdenAnulada(o)).length,
@@ -534,7 +562,11 @@ export default function DashboardEfectividad({ ordenes = [], zonaActiva }) {
             <p className="text-slate-400">
               {cargando
                 ? 'Consultando todos los registros paginados de la zona...'
-                : `Zona cargada: ${fuenteCompleta.length} órdenes • Excluidas: ${totalAnuladasZona} anuladas • Filtradas: ${ordenesFiltradas.length} órdenes`}
+                : `Contrato comercial: ${
+                    contratoActivo
+                      ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
+                      : 'Todos'
+                  } • Órdenes en contrato: ${fuenteCompleta.length} • Excluidas: ${totalAnuladasZona} anuladas • Filtradas: ${ordenesFiltradas.length}`}
             </p>
             {errorCarga && <p className="text-rose-400 mt-1">{errorCarga}</p>}
           </div>

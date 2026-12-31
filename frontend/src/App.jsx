@@ -31,7 +31,8 @@ import {
   GitCompare,
   Users,
   Settings,
-  Phone
+  Phone,
+  Briefcase
 } from 'lucide-react';
 
 const SUPERADMIN_EMAIL = 'edgardogcz@gmail.com';
@@ -62,15 +63,44 @@ const COLUMNAS_ORDENES = [
   { key: 'fecha_legalizacion', label: 'Legalización', tipo: 'date' }
 ];
 
-function obtenerPeriodoActualBogota() {
-  const partes = new Intl.DateTimeFormat('es-CO', {
+function obtenerHoyBogotaYmd() {
+  const partes = new Intl.DateTimeFormat('en-CA', {
     timeZone: BOGOTA_TZ,
+    year: 'numeric',
     month: '2-digit',
-    year: 'numeric'
+    day: '2-digit'
   }).formatToParts(new Date());
-  const mes = partes.find((p) => p.type === 'month')?.value || '12';
-  const anio = partes.find((p) => p.type === 'year')?.value || '2026';
-  return `${mes} ${anio}`;
+  const y = partes.find((p) => p.type === 'year')?.value || '2026';
+  const m = partes.find((p) => p.type === 'month')?.value || '12';
+  const d = partes.find((p) => p.type === 'day')?.value || '31';
+  return `${y}-${m}-${d}`;
+}
+
+function obtenerPeriodoActualBogota() {
+  const ymd = obtenerHoyBogotaYmd();
+  const [y, m] = ymd.split('-');
+  return `${m} ${y}`;
+}
+
+function fechaEnBogotaYmd(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  const matchIso = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (matchIso && !s.includes('T') && !s.includes('+') && !s.includes('Z')) {
+    return matchIso[1];
+  }
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  const partes = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BOGOTA_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(d);
+  const y = partes.find((p) => p.type === 'year')?.value;
+  const m = partes.find((p) => p.type === 'month')?.value;
+  const day = partes.find((p) => p.type === 'day')?.value;
+  return y && m && day ? `${y}-${m}-${day}` : '';
 }
 
 function normalizarPeriodoMmYyyy(raw) {
@@ -83,15 +113,26 @@ function normalizarPeriodoMmYyyy(raw) {
   return limpio.toUpperCase();
 }
 
-function compararPeriodoDesc(a, b) {
+function obtenerPeriodoPagoMmYyyy(o) {
+  const ymd = fechaEnBogotaYmd(o?.fecha_pago || o?.fecha_aplicacion);
+  if (!ymd) return '';
+  const [yyyy, mm] = ymd.split('-');
+  return `${mm} ${yyyy}`;
+}
+
+function compararPeriodoAsc(a, b) {
   const parse = (p) => {
     const m = /^(\d{2})\s+(\d{4})$/.exec(String(p || '').trim());
-    return m ? Number(m[2]) * 100 + Number(m[1]) : -1;
+    return m ? Number(m[2]) * 100 + Number(m[1]) : 999999;
   };
   const va = parse(a);
   const vb = parse(b);
-  if (va !== vb) return vb - va;
-  return String(b || '').localeCompare(String(a || ''), 'es');
+  if (va !== vb) return va - vb;
+  return String(a || '').localeCompare(String(b || ''), 'es');
+}
+
+function compararPeriodoDesc(a, b) {
+  return compararPeriodoAsc(b, a);
 }
 
 function normalizarTexto(val) {
@@ -110,21 +151,6 @@ function esReconexionOrden(o) {
     desc.includes('RECO') ||
     folio.includes('RECONEX') ||
     desc.includes('RECONEX')
-  );
-}
-
-function esOrdenSuspensionOVisita(o) {
-  const est = normalizarTexto(o?.estado_orden);
-  const cau = normalizarTexto(o?.estado_causal);
-  if (est.includes('ANUL') || cau.includes('ANULAD')) return false;
-  if (esReconexionOrden(o)) return false;
-
-  const combinado = `${normalizarTexto(o?.actividad_folio)} ${normalizarTexto(o?.actividad_desc)}`;
-  return (
-    combinado.includes('SUSPEN') ||
-    combinado.includes('SEGUIM') ||
-    combinado.includes('VISITA') ||
-    combinado.includes('RECUPE')
   );
 }
 
@@ -150,12 +176,32 @@ function agruparConteosOrdenes(lista, selector) {
     .sort((a, b) => b.cantidad - a.cantidad || a.etiqueta.localeCompare(b.etiqueta, 'es'));
 }
 
+function ordenPerteneceAContrato(o, contratoObj) {
+  if (!contratoObj) return true;
+  if (o?.contrato_id && contratoObj.id) {
+    return String(o.contrato_id) === String(contratoObj.id);
+  }
+  const ref =
+    fechaEnBogotaYmd(o?.fecha_asignacion) ||
+    fechaEnBogotaYmd(o?.fecha_legalizacion) ||
+    fechaEnBogotaYmd(o?.fecha_cambio_estado);
+  if (!ref) return true;
+  const ini = String(contratoObj.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoObj.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
+}
+
 export default function App() {
   const periodoActual = useMemo(() => obtenerPeriodoActualBogota(), []);
+  const hoyYmd = useMemo(() => obtenerHoyBogotaYmd(), []);
 
   const [session, setSession] = useState(null);
   const [contexto, setContexto] = useState(null);
   const [zonaActiva, setZonaActiva] = useState(null);
+  const [contratosZona, setContratosZona] = useState([]);
+  const [contratoComercialId, setContratoComercialId] = useState('TODOS');
   const [loading, setLoading] = useState(true);
   const [cargandoDatos, setCargandoDatos] = useState(false);
   const [errorAuth, setErrorAuth] = useState('');
@@ -167,7 +213,6 @@ export default function App() {
 
   const [filtroTexto, setFiltroTexto] = useState('');
   const [filtroPeriodo, setFiltroPeriodo] = useState(() => obtenerPeriodoActualBogota());
-  const [filtroContrato, setFiltroContrato] = useState('TODOS');
   const [filtroCuadrilla, setFiltroCuadrilla] = useState('TODAS');
   const [filtroTecnico, setFiltroTecnico] = useState('TODOS');
   const [filtroZonaGeo, setFiltroZonaGeo] = useState('TODAS');
@@ -185,11 +230,7 @@ export default function App() {
     dir: 'desc'
   });
 
-  const correoUsuario = (
-    session?.user?.email ||
-    contexto?.usuario?.email ||
-    ''
-  )
+  const correoUsuario = (session?.user?.email || contexto?.usuario?.email || '')
     .trim()
     .toLowerCase();
 
@@ -203,6 +244,11 @@ export default function App() {
     }),
     [zonaActiva]
   );
+
+  const contratoActivo = useMemo(() => {
+    if (contratoComercialId === 'TODOS') return null;
+    return contratosZona.find((c) => String(c.id) === String(contratoComercialId)) || null;
+  }, [contratosZona, contratoComercialId]);
 
   const nombreUsuarioConectado =
     contexto?.usuario?.nombre ||
@@ -225,6 +271,7 @@ export default function App() {
       else {
         setContexto(null);
         setZonaActiva(null);
+        setContratosZona([]);
         setLoading(false);
       }
     });
@@ -255,12 +302,50 @@ export default function App() {
     setLoading(false);
   }
 
+  async function cargarContratosZona(zona) {
+    if (!zona?.zona_id) {
+      setContratosZona([]);
+      setContratoComercialId('TODOS');
+      return;
+    }
+
+    let query = supabase
+      .from('contratos')
+      .select('id, empresa_id, zona_id, numero_contrato, nombre_contrato, fecha_inicio, fecha_fin, activo')
+      .eq('zona_id', zona.zona_id)
+      .order('fecha_fin', { ascending: false });
+
+    if (zona.empresa_id) {
+      query = query.eq('empresa_id', zona.empresa_id);
+    }
+
+    const { data, error } = await query;
+    if (error || !Array.isArray(data)) {
+      setContratosZona([]);
+      setContratoComercialId('TODOS');
+      return;
+    }
+
+    setContratosZona(data);
+    const vigente =
+      data.find(
+        (c) =>
+          c.activo &&
+          String(c.fecha_inicio || '').slice(0, 10) <= hoyYmd &&
+          String(c.fecha_fin || '').slice(0, 10) >= hoyYmd
+      ) ||
+      data.find((c) => c.activo) ||
+      data[0];
+
+    setContratoComercialId(vigente ? String(vigente.id) : 'TODOS');
+  }
+
   useEffect(() => {
     if (!zonaActiva?.zona_id) return;
     setFiltroPeriodo(periodoActual);
-    setFiltroContrato('TODOS');
+    cargarContratosZona(zonaActiva);
     cargarDatosZona(zonaActiva.zona_id);
-  }, [zonaActiva?.zona_id, periodoActual]);
+  }, [zonaActiva?.zona_id, zonaActiva?.empresa_id, periodoActual, hoyYmd]);
 
   async function cargarTodasOrdenesZona(zonaId) {
     const todas = [];
@@ -303,14 +388,11 @@ export default function App() {
         supabase.rpc('alertas_elementos_para_reconexion', { p_zona_id: zonaId })
       ]);
 
-      const listaOrdenes =
-        resOrdenes.status === 'fulfilled' ? resOrdenes.value || [] : [];
-
+      const listaOrdenes = resOrdenes.status === 'fulfilled' ? resOrdenes.value || [] : [];
       const conteoExacto =
         resCount.status === 'fulfilled' && !resCount.value.error && resCount.value.count !== null
           ? resCount.value.count
           : listaOrdenes.length;
-
       const listaAlertas =
         resAlertas.status === 'fulfilled' && !resAlertas.value.error
           ? resAlertas.value.data || []
@@ -331,76 +413,69 @@ export default function App() {
     });
   }
 
+  const ordenesContrato = useMemo(() => {
+    if (!contratoActivo) return ordenes;
+    return ordenes.filter((o) => ordenPerteneceAContrato(o, contratoActivo));
+  }, [ordenes, contratoActivo]);
+
   const totalAnuladasZona = useMemo(
     () =>
-      ordenes.filter((o) => {
+      ordenesContrato.filter((o) => {
         const est = String(o.estado_orden || '').toUpperCase();
         const cau = String(o.estado_causal || '').toUpperCase();
         return est.includes('ANUL') || cau.includes('ANULAD');
       }).length,
-    [ordenes]
+    [ordenesContrato]
   );
 
   const opcionesPeriodo = useMemo(() => {
     const set = new Set([periodoActual]);
-    for (const o of ordenes) {
-      const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
-      if (per) set.add(per);
+    for (const o of ordenesContrato) {
+      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perPag = obtenerPeriodoPagoMmYyyy(o);
+      if (perCar) set.add(perCar);
+      if (perPag) set.add(perPag);
     }
     return ['TODAS', ...Array.from(set).sort(compararPeriodoDesc)];
-  }, [ordenes, periodoActual]);
-
-  const opcionesContrato = useMemo(() => {
-    const set = new Set();
-    for (const o of ordenes) {
-      if (o?.contrato !== null && o?.contrato !== undefined && String(o.contrato).trim() !== '') {
-        set.add(String(o.contrato).trim());
-      }
-    }
-    return ['TODOS', ...Array.from(set).sort((a, b) => a.localeCompare(b, 'es', { numeric: true }))];
-  }, [ordenes]);
+  }, [ordenesContrato, periodoActual]);
 
   const opcionesCuadrilla = useMemo(() => {
-    const valores = new Set(
-      ordenes.map((o) => (o.desunidad || '').trim()).filter(Boolean)
-    );
+    const valores = new Set(ordenesContrato.map((o) => (o.desunidad || '').trim()).filter(Boolean));
     return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesContrato]);
 
   const opcionesTecnico = useMemo(() => {
-    const valores = new Set(
-      ordenes.map((o) => obtenerTecnicoVisible(o)).filter(Boolean)
-    );
+    const valores = new Set(ordenesContrato.map((o) => obtenerTecnicoVisible(o)).filter(Boolean));
     return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesContrato]);
 
   const opcionesZonaGeo = useMemo(() => {
     const valores = new Set(
-      ordenes.map((o) => (o.zona_geografica || '').trim()).filter(Boolean)
+      ordenesContrato.map((o) => (o.zona_geografica || '').trim()).filter(Boolean)
     );
     return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesContrato]);
 
   const opcionesActividad = useMemo(() => {
     const valores = new Set(
-      ordenes.map((o) => (o.actividad_folio || '').trim()).filter(Boolean)
+      ordenesContrato.map((o) => (o.actividad_folio || '').trim()).filter(Boolean)
     );
     return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesContrato]);
 
   const opcionesEstado = useMemo(() => {
     const valores = new Set(
-      ordenes.map((o) => (o.estado_orden || '').trim()).filter(Boolean)
+      ordenesContrato.map((o) => (o.estado_orden || '').trim()).filter(Boolean)
     );
     return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesContrato]);
 
   const opcionesCausal = useMemo(() => {
     const valores = new Set(
-      ordenes.map((o) => (o.estado_causal || '').trim()).filter(Boolean)
+      ordenesContrato.map((o) => (o.estado_causal || '').trim()).filter(Boolean)
     );
     return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
-  }, [ordenes]);
+  }, [ordenesContrato]);
 
   function toggleOrdenColumna(key) {
     setOrdenColumna((prev) => ({
@@ -412,7 +487,6 @@ export default function App() {
   function limpiarFiltros() {
     setFiltroTexto('');
     setFiltroPeriodo(periodoActual);
-    setFiltroContrato('TODOS');
     setFiltroCuadrilla('TODAS');
     setFiltroTecnico('TODOS');
     setFiltroZonaGeo('TODAS');
@@ -433,16 +507,16 @@ export default function App() {
     const dLegDesde = legDesde ? new Date(`${legDesde}T00:00:00-05:00`).getTime() : null;
     const dLegHasta = legHasta ? new Date(`${legHasta}T23:59:59.999-05:00`).getTime() : null;
 
-    const filtradas = ordenes.filter((o) => {
+    const filtradas = ordenesContrato.filter((o) => {
       const tecVisible = obtenerTecnicoVisible(o);
 
       if (filtroPeriodo !== 'TODAS') {
-        const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
-        if (per !== filtroPeriodo) return false;
-      }
-
-      if (filtroContrato !== 'TODOS' && String(o?.contrato || '').trim() !== filtroContrato) {
-        return false;
+        const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+        const perPag = obtenerPeriodoPagoMmYyyy(o);
+        const pago = esReconexionOrden(o) ? 0 : Number(o?.valor_pago) || 0;
+        const coincideCartera = perCar === filtroPeriodo;
+        const coincidePago = perPag === filtroPeriodo && pago > 0;
+        if (!coincideCartera && !coincidePago) return false;
       }
 
       if (q) {
@@ -461,29 +535,12 @@ export default function App() {
         if (!coincide) return false;
       }
 
-      if (filtroCuadrilla !== 'TODAS' && (o.desunidad || '').trim() !== filtroCuadrilla) {
-        return false;
-      }
-
-      if (filtroTecnico !== 'TODOS' && tecVisible !== filtroTecnico) {
-        return false;
-      }
-
-      if (filtroZonaGeo !== 'TODAS' && (o.zona_geografica || '').trim() !== filtroZonaGeo) {
-        return false;
-      }
-
-      if (filtroActividad !== 'TODAS' && (o.actividad_folio || '').trim() !== filtroActividad) {
-        return false;
-      }
-
-      if (filtroEstado !== 'TODOS' && (o.estado_orden || '').trim() !== filtroEstado) {
-        return false;
-      }
-
-      if (filtroCausal !== 'TODAS' && (o.estado_causal || '').trim() !== filtroCausal) {
-        return false;
-      }
+      if (filtroCuadrilla !== 'TODAS' && (o.desunidad || '').trim() !== filtroCuadrilla) return false;
+      if (filtroTecnico !== 'TODOS' && tecVisible !== filtroTecnico) return false;
+      if (filtroZonaGeo !== 'TODAS' && (o.zona_geografica || '').trim() !== filtroZonaGeo) return false;
+      if (filtroActividad !== 'TODAS' && (o.actividad_folio || '').trim() !== filtroActividad) return false;
+      if (filtroEstado !== 'TODOS' && (o.estado_orden || '').trim() !== filtroEstado) return false;
+      if (filtroCausal !== 'TODAS' && (o.estado_causal || '').trim() !== filtroCausal) return false;
 
       const tAsig = o.fecha_asignacion ? new Date(o.fecha_asignacion).getTime() : null;
       if (dAsigDesde !== null && (tAsig === null || tAsig < dAsigDesde)) return false;
@@ -497,8 +554,7 @@ export default function App() {
       return true;
     });
 
-    const colDef =
-      COLUMNAS_ORDENES.find((c) => c.key === ordenColumna.key) || COLUMNAS_ORDENES[0];
+    const colDef = COLUMNAS_ORDENES.find((c) => c.key === ordenColumna.key) || COLUMNAS_ORDENES[0];
     const factor = ordenColumna.dir === 'asc' ? 1 : -1;
 
     return [...filtradas].sort((a, b) => {
@@ -527,16 +583,11 @@ export default function App() {
         return (timeA - timeB) * factor;
       }
 
-      return (
-        String(valA || '').localeCompare(String(valB || ''), 'es', {
-          sensitivity: 'base'
-        }) * factor
-      );
+      return String(valA || '').localeCompare(String(valB || ''), 'es', { sensitivity: 'base' }) * factor;
     });
   }, [
-    ordenes,
+    ordenesContrato,
     filtroPeriodo,
-    filtroContrato,
     filtroTexto,
     filtroCuadrilla,
     filtroTecnico,
@@ -555,33 +606,64 @@ export default function App() {
   const resumenOrdenesFiltradas = useMemo(() => {
     const pendientesLeg = ordenesProcesadas.filter((o) => !o.fecha_legalizacion).length;
     const legalizadas = ordenesProcesadas.length - pendientesLeg;
-    const totalDeuda = ordenesProcesadas.reduce(
-      (acc, o) => acc + (esReconexionOrden(o) ? 0 : Number(o.valor_deuda) || 0),
-      0
+
+    const porPeriodoMap = new Map();
+    const asegurarPeriodo = (per) => {
+      const clave = per || 'SIN-PERIODO';
+      if (!porPeriodoMap.has(clave)) {
+        porPeriodoMap.set(clave, {
+          periodo: clave,
+          ordenes: 0,
+          deuda: 0,
+          mora: 0,
+          pagos: 0
+        });
+      }
+      return porPeriodoMap.get(clave);
+    };
+
+    for (const o of ordenesProcesadas) {
+      const esRec = esReconexionOrden(o);
+      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura) || 'SIN-PERIODO';
+      const perPag = obtenerPeriodoPagoMmYyyy(o);
+      const deuda = esRec ? 0 : Number(o.valor_deuda) || 0;
+      const mora = esRec ? 0 : Number(o.saldo_mora) || 0;
+      const pago = esRec ? 0 : Number(o.valor_pago) || 0;
+
+      const filaCar = asegurarPeriodo(perCar);
+      filaCar.ordenes += 1;
+      filaCar.deuda += deuda;
+      filaCar.mora += mora;
+
+      if (pago > 0) {
+        const filaPag = asegurarPeriodo(perPag || perCar);
+        filaPag.pagos += pago;
+      }
+    }
+
+    const porPeriodo = Array.from(porPeriodoMap.values()).sort((a, b) =>
+      compararPeriodoAsc(a.periodo, b.periodo)
     );
-    const totalMora = ordenesProcesadas.reduce(
-      (acc, o) => acc + (esReconexionOrden(o) ? 0 : Number(o.saldo_mora) || 0),
-      0
-    );
-    const totalPagos = ordenesProcesadas.reduce(
-      (acc, o) => acc + (esReconexionOrden(o) ? 0 : Number(o.valor_pago) || 0),
-      0
-    );
+
+    const periodoUnico = filtroPeriodo !== 'TODAS' ? filtroPeriodo : porPeriodo.length === 1 ? porPeriodo[0].periodo : null;
+    const filaUnica = periodoUnico ? porPeriodoMap.get(periodoUnico) : null;
 
     return {
       total: ordenesProcesadas.length,
       pendientesLeg,
       legalizadas,
-      totalDeuda,
-      totalMora,
-      totalPagos,
+      esMultiperiodo: porPeriodo.length > 1 && filtroPeriodo === 'TODAS',
+      porPeriodo,
+      totalDeuda: filaUnica ? filaUnica.deuda : 0,
+      totalMora: filaUnica ? filaUnica.mora : 0,
+      totalPagos: filaUnica ? filaUnica.pagos : 0,
       porZonaGeo: agruparConteosOrdenes(ordenesProcesadas, (o) => o.zona_geografica),
       porEstado: agruparConteosOrdenes(ordenesProcesadas, (o) => o.estado_orden),
       porActividad: agruparConteosOrdenes(ordenesProcesadas, (o) => o.actividad_folio),
       porCuadrilla: agruparConteosOrdenes(ordenesProcesadas, (o) => o.desunidad),
       porCausal: agruparConteosOrdenes(ordenesProcesadas, (o) => o.estado_causal)
     };
-  }, [ordenesProcesadas]);
+  }, [ordenesProcesadas, filtroPeriodo]);
 
   function exportarOrdenesExcel() {
     const filas = ordenesProcesadas.map((o, idx) => {
@@ -591,6 +673,7 @@ export default function App() {
 
       return {
         ITEM: idx + 1,
+        CONTRATO_COMERCIAL: contratoActivo?.numero_contrato || '',
         ORDEN: o.order_id ?? '',
         CONTRATO: o.contrato ?? '',
         PRODUCTO: o.producto ?? '',
@@ -624,9 +707,12 @@ export default function App() {
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA')
       .replace(/[^a-zA-Z0-9]+/g, '_')
       .toUpperCase();
-    const perSlug = filtroPeriodo === 'TODAS' ? 'HISTORICO' : filtroPeriodo.replace(/\s+/g, '_');
+    const contratoSlug = contratoActivo?.numero_contrato
+      ? String(contratoActivo.numero_contrato).replace(/[^a-zA-Z0-9]+/g, '_')
+      : 'TODOS';
+    const perSlug = filtroPeriodo === 'TODAS' ? 'MULTIPERIODO' : filtroPeriodo.replace(/\s+/g, '_');
     const hoy = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(wb, `ORDENES_CEDENAR_${zonaSlug}_${perSlug}_${hoy}.xlsx`);
+    XLSX.writeFile(wb, `ORDENES_CEDENAR_${zonaSlug}_${contratoSlug}_${perSlug}_${hoy}.xlsx`);
   }
 
   if (loading) {
@@ -699,16 +785,34 @@ export default function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
+            <Briefcase size={16} className="text-indigo-400" />
+            <select
+              value={contratoComercialId}
+              onChange={(e) => setContratoComercialId(e.target.value)}
+              className="bg-transparent text-sm font-medium text-white focus:outline-none max-w-[300px]"
+              title="Contrato comercial de recuperación de cartera"
+            >
+              <option value="TODOS" className="bg-slate-900">
+                Todos los contratos de la zona
+              </option>
+              {contratosZona.map((c) => (
+                <option key={c.id} value={c.id} className="bg-slate-900">
+                  {c.numero_contrato} — {c.nombre_contrato} ({String(c.fecha_inicio).slice(0, 10)} a{' '}
+                  {String(c.fecha_fin).slice(0, 10)})
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
             <MapPin size={16} className="text-emerald-400" />
             {contexto.usuario.rol === 'ADMIN' ? (
               <select
                 value={zonaActiva?.zona_id || ''}
                 onChange={(e) => {
-                  const sel = contexto.zonas_disponibles.find(
-                    (z) => z.zona_id === e.target.value
-                  );
+                  const sel = contexto.zonas_disponibles.find((z) => z.zona_id === e.target.value);
                   setZonaActiva(sel);
                 }}
                 className="bg-transparent text-sm font-medium text-white focus:outline-none"
@@ -739,9 +843,9 @@ export default function App() {
           <div className="flex items-center gap-3 text-amber-200 text-sm">
             <AlertTriangle className="text-amber-400 shrink-0" size={20} />
             <span>
-              <strong>¡Atención Bodega!</strong> Hay{' '}
-              <strong>{alertasReconexion.length}</strong> elemento(s) en custodia que deben enviarse nuevamente a campo para reconexiones pendientes en{' '}
-              <strong>{zonaActiva?.zona_nombre}</strong>.
+              <strong>¡Atención Bodega!</strong> Hay <strong>{alertasReconexion.length}</strong>{' '}
+              elemento(s) en custodia que deben enviarse nuevamente a campo para reconexiones
+              pendientes en <strong>{zonaActiva?.zona_nombre}</strong>.
             </span>
           </div>
           <button
@@ -793,20 +897,24 @@ export default function App() {
 
       <main className="p-6 flex-1">
         {tab === 'dashboard' && (
-          <DashboardCartera ordenes={ordenes} zonaActiva={zonaActiva} />
+          <DashboardCartera
+            ordenes={ordenesContrato}
+            zonaActiva={zonaActiva}
+            contratoActivo={contratoActivo}
+          />
         )}
 
         {tab === 'efectividad' && (
-          <DashboardEfectividad ordenes={ordenes} zonaActiva={zonaActiva} />
+          <DashboardEfectividad ordenes={ordenesContrato} zonaActiva={zonaActiva} />
         )}
 
         {tab === 'cruce' && (
-          <ModuloCruceReconexiones ordenes={ordenes} zonaActiva={zonaActiva} />
+          <ModuloCruceReconexiones ordenes={ordenesContrato} zonaActiva={zonaActiva} />
         )}
 
         {tab === 'sectorizacion' && (
           <ModuloSectorizacionFT005
-            ordenes={ordenes}
+            ordenes={ordenesContrato}
             zonaActiva={zonaActiva}
             empresaActiva={empresaActiva}
             usuarioConectado={nombreUsuarioConectado}
@@ -821,10 +929,15 @@ export default function App() {
                   Órdenes Sincronizadas — {zonaActiva?.zona_nombre}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Período: <strong className="text-indigo-300">{filtroPeriodo}</strong> • Contrato:{' '}
-                  <strong className="text-slate-200">{filtroContrato}</strong> • Filtradas:{' '}
-                  <strong className="text-slate-200">{ordenesProcesadas.length}</strong> • Cargadas:{' '}
-                  <strong className="text-slate-200">{ordenes.length}</strong> ({totalAnuladasZona} anuladas) • Total en Supabase:{' '}
+                  Contrato comercial:{' '}
+                  <strong className="text-indigo-300">
+                    {contratoActivo
+                      ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
+                      : 'Todos'}
+                  </strong>{' '}
+                  • Período: <strong className="text-slate-200">{filtroPeriodo}</strong> • Filtradas:{' '}
+                  <strong className="text-slate-200">{ordenesProcesadas.length}</strong> • En contrato:{' '}
+                  <strong className="text-slate-200">{ordenesContrato.length}</strong> ({totalAnuladasZona} anuladas) • Total en Supabase:{' '}
                   <strong className="text-emerald-400">{totalEnBd}</strong>
                 </p>
               </div>
@@ -849,7 +962,10 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={() => cargarDatosZona(zonaActiva.zona_id)}
+                  onClick={() => {
+                    cargarContratosZona(zonaActiva);
+                    cargarDatosZona(zonaActiva.zona_id);
+                  }}
                   className="flex items-center gap-1.5 text-xs bg-slate-800 hover:bg-slate-700 border border-slate-700 px-3 py-1.5 rounded-lg cursor-pointer"
                 >
                   <RefreshCw size={14} className={cargandoDatos ? 'animate-spin' : ''} />{' '}
@@ -882,22 +998,7 @@ export default function App() {
                 >
                   {opcionesPeriodo.map((per) => (
                     <option key={per} value={per}>
-                      {per === 'TODAS' ? 'Todos los períodos' : per}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-slate-400 mb-1">Contrato</label>
-                <select
-                  value={filtroContrato}
-                  onChange={(e) => setFiltroContrato(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-blue-500"
-                >
-                  {opcionesContrato.map((c) => (
-                    <option key={c} value={c}>
-                      {c === 'TODOS' ? 'Todos' : c}
+                      {per === 'TODAS' ? 'Todos los períodos (cuenta de cobro)' : per}
                     </option>
                   ))}
                 </select>
@@ -1047,38 +1148,83 @@ export default function App() {
             </div>
 
             <div className="p-4 bg-slate-950/70 border-b border-slate-800 space-y-3 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Total filtradas</span>
-                  <strong className="text-lg font-mono text-white">{resumenOrdenesFiltradas.total}</strong>
+              {resumenOrdenesFiltradas.esMultiperiodo ? (
+                <div className="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
+                  <div className="px-3.5 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-indigo-300">
+                      Resumen por Período (cartera y pagos NO acumulados entre meses)
+                    </span>
+                    <span className="text-slate-400">
+                      Actividades: <strong className="text-white">{resumenOrdenesFiltradas.total}</strong> • Legalizadas:{' '}
+                      <strong className="text-emerald-400">{resumenOrdenesFiltradas.legalizadas}</strong> • Pendientes:{' '}
+                      <strong className="text-amber-400">{resumenOrdenesFiltradas.pendientesLeg}</strong>
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-800/80 text-slate-300 uppercase">
+                        <tr>
+                          <th className="p-2.5">Período</th>
+                          <th className="p-2.5 text-right">Órdenes</th>
+                          <th className="p-2.5 text-right">Valor Deuda</th>
+                          <th className="p-2.5 text-right">Saldo en Mora</th>
+                          <th className="p-2.5 text-right">Pagos netos</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {resumenOrdenesFiltradas.porPeriodo.map((fila) => (
+                          <tr key={fila.periodo}>
+                            <td className="p-2.5 font-mono text-indigo-300">{fila.periodo}</td>
+                            <td className="p-2.5 text-right font-mono">{fila.ordenes}</td>
+                            <td className="p-2.5 text-right font-mono text-slate-100">
+                              {formatoCOP.format(fila.deuda)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono text-amber-300">
+                              {formatoCOP.format(fila.mora)}
+                            </td>
+                            <td className="p-2.5 text-right font-mono text-emerald-400">
+                              {formatoCOP.format(fila.pagos)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Legalizadas</span>
-                  <strong className="text-lg font-mono text-emerald-400">{resumenOrdenesFiltradas.legalizadas}</strong>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-6 gap-3">
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-400">Total filtradas</span>
+                    <strong className="text-lg font-mono text-white">{resumenOrdenesFiltradas.total}</strong>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-400">Legalizadas</span>
+                    <strong className="text-lg font-mono text-emerald-400">{resumenOrdenesFiltradas.legalizadas}</strong>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-400">Pendientes leg.</span>
+                    <strong className="text-lg font-mono text-amber-400">{resumenOrdenesFiltradas.pendientesLeg}</strong>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-400">Valor Deuda</span>
+                    <strong className="text-base font-mono text-slate-100">
+                      {formatoCOP.format(resumenOrdenesFiltradas.totalDeuda)}
+                    </strong>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-400">Saldo en Mora</span>
+                    <strong className="text-base font-mono text-amber-300">
+                      {formatoCOP.format(resumenOrdenesFiltradas.totalMora)}
+                    </strong>
+                  </div>
+                  <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
+                    <span className="text-slate-400">Pagos netos</span>
+                    <strong className="text-base font-mono text-emerald-400">
+                      {formatoCOP.format(resumenOrdenesFiltradas.totalPagos)}
+                    </strong>
+                  </div>
                 </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Pendientes leg.</span>
-                  <strong className="text-lg font-mono text-amber-400">{resumenOrdenesFiltradas.pendientesLeg}</strong>
-                </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Valor Deuda</span>
-                  <strong className="text-base font-mono text-slate-100">
-                    {formatoCOP.format(resumenOrdenesFiltradas.totalDeuda)}
-                  </strong>
-                </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Saldo en Mora</span>
-                  <strong className="text-base font-mono text-amber-300">
-                    {formatoCOP.format(resumenOrdenesFiltradas.totalMora)}
-                  </strong>
-                </div>
-                <div className="bg-slate-900 border border-slate-800 rounded-lg px-3.5 py-2.5 flex items-center justify-between">
-                  <span className="text-slate-400">Pagos netos</span>
-                  <strong className="text-base font-mono text-emerald-400">
-                    {formatoCOP.format(resumenOrdenesFiltradas.totalPagos)}
-                  </strong>
-                </div>
-              </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
                 <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-3 space-y-2">
@@ -1201,10 +1347,7 @@ export default function App() {
                 <tbody className="divide-y divide-slate-800">
                   {ordenesProcesadas.length === 0 ? (
                     <tr>
-                      <td
-                        colSpan={COLUMNAS_ORDENES.length}
-                        className="p-8 text-center text-slate-400"
-                      >
+                      <td colSpan={COLUMNAS_ORDENES.length} className="p-8 text-center text-slate-400">
                         No se encontraron órdenes con los filtros aplicados.
                       </td>
                     </tr>
@@ -1278,7 +1421,7 @@ export default function App() {
         )}
 
         {tab === 'foliacion' && (
-          <ModuloFoliacion ordenes={ordenes} zonaActiva={zonaActiva} />
+          <ModuloFoliacion ordenes={ordenesContrato} zonaActiva={zonaActiva} />
         )}
 
         {tab === 'custodia' && (
@@ -1294,7 +1437,10 @@ export default function App() {
             userEmail={correoUsuario}
             onActualizacionMaestra={() => {
               cargarContexto();
-              if (zonaActiva?.zona_id) cargarDatosZona(zonaActiva.zona_id);
+              if (zonaActiva?.zona_id) {
+                cargarContratosZona(zonaActiva);
+                cargarDatosZona(zonaActiva.zona_id);
+              }
             }}
           />
         )}
@@ -1308,7 +1454,11 @@ export default function App() {
         )}
 
         {tab === 'informes-acta' && (
-          <ModuloInformesActa ordenes={ordenes} zonaActiva={zonaActiva} />
+          <ModuloInformesActa
+            ordenes={ordenesContrato}
+            zonaActiva={zonaActiva}
+            contratoActivo={contratoActivo}
+          />
         )}
       </main>
 
@@ -1327,3 +1477,4 @@ export default function App() {
     </div>
   );
 }
+

@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   Clock,
+  AlertCircle,
   RefreshCw,
   ArrowUpDown,
   ArrowUp,
@@ -19,16 +20,19 @@ const COLUMNAS_CRUCE = [
   { key: 'periodoCartera', label: 'Período', tipo: 'string', align: 'left' },
   { key: 'ciclo', label: 'Ciclo', tipo: 'number', align: 'left' },
   { key: 'producto', label: 'Producto', tipo: 'number', align: 'left' },
-  { key: 'contrato', label: 'Contrato', tipo: 'number', align: 'left' },
+  { key: 'contrato', label: 'Contrato Usu.', tipo: 'number', align: 'left' },
   { key: 'tipoOrigen', label: 'Tipo', tipo: 'string', align: 'left' },
   { key: 'ordenOrigen', label: 'Orden Origen', tipo: 'number', align: 'left' },
+  { key: 'cuadrillaOrigen', label: 'Cuadrilla Orig.', tipo: 'string', align: 'left' },
+  { key: 'tecnicoOrigen', label: 'Técnico Orig.', tipo: 'string', align: 'left' },
   { key: 'valorDeuda', label: 'Valor Deuda', tipo: 'number', align: 'right' },
-  { key: 'saldoMora', label: 'Saldo en Mora', tipo: 'number', align: 'right' },
+  { key: 'saldoMora', label: 'Saldo Mora', tipo: 'number', align: 'right' },
   { key: 'valorPagoNeto', label: 'Pago', tipo: 'number', align: 'right' },
   { key: 'valorFinanciado', label: 'Financiado', tipo: 'number', align: 'right' },
-  { key: 'tecnicoOrigen', label: 'Técnico Origen', tipo: 'string', align: 'left' },
-  { key: 'fechaOrigen', label: 'Fecha Origen', tipo: 'date', align: 'left' },
-  { key: 'ordenReconexion', label: 'Reconexión', tipo: 'number', align: 'left' },
+  { key: 'fechaOrigen', label: 'Fecha Orig.', tipo: 'date', align: 'left' },
+  { key: 'estadoCruce', label: 'Estado Recon.', tipo: 'string', align: 'left' },
+  { key: 'ordenReconexion', label: 'Orden Recon.', tipo: 'number', align: 'left' },
+  { key: 'cuadrillaReconexion', label: 'Cuadrilla Recon.', tipo: 'string', align: 'left' },
   { key: 'tecnicoReconexion', label: 'Técnico Recon.', tipo: 'string', align: 'left' },
   { key: 'fechaReconexion', label: 'Fecha Recon.', tipo: 'date', align: 'left' },
   { key: 'diasTranscurridos', label: 'Días', tipo: 'number', align: 'right' }
@@ -45,26 +49,43 @@ function obtenerPeriodoActualBogota() {
   return `${mes} ${anio}`;
 }
 
+function fechaEnBogotaYmd(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  const matchIso = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+  if (matchIso && !s.includes('T') && !s.includes('+') && !s.includes('Z')) {
+    return matchIso[1];
+  }
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  const partes = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(d);
+  const y = partes.find((p) => p.type === 'year')?.value;
+  const m = partes.find((p) => p.type === 'month')?.value;
+  const day = partes.find((p) => p.type === 'day')?.value;
+  return y && m && day ? `${y}-${m}-${day}` : '';
+}
+
 function normalizarPeriodo(valor) {
   if (!valor) return '';
-  return String(valor).trim().replace(/\s+/g, ' ');
+  const limpio = String(valor).trim().replace(/\s+/g, ' ');
+  const mMesAnio = /^(\d{1,2})[\s\/\-](\d{4})$/.exec(limpio);
+  if (mMesAnio) return `${mMesAnio[1].padStart(2, '0')} ${mMesAnio[2]}`;
+  const mAnioMes = /^(\d{4})[\s\/\-](\d{1,2})$/.exec(limpio);
+  if (mAnioMes) return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
+  return limpio.toUpperCase();
 }
 
 function periodoDesdeFechaPago(o) {
   const raw = o?.fecha_pago || o?.fecha_aplicacion;
-  if (!raw) return '';
-  const match = /^(\d{4})-(\d{2})-\d{2}/.exec(String(raw).trim());
-  if (match) return `${match[2]} ${match[1]}`;
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return '';
-  const partes = new Intl.DateTimeFormat('es-CO', {
-    timeZone: 'America/Bogota',
-    month: '2-digit',
-    year: 'numeric'
-  }).formatToParts(d);
-  const mes = partes.find((p) => p.type === 'month')?.value || '';
-  const anio = partes.find((p) => p.type === 'year')?.value || '';
-  return mes && anio ? `${mes} ${anio}` : '';
+  const ymd = fechaEnBogotaYmd(raw);
+  if (!ymd) return '';
+  const [yyyy, mm] = ymd.split('-');
+  return `${mm} ${yyyy}`;
 }
 
 function compararPeriodoDesc(a, b) {
@@ -118,13 +139,26 @@ function esOrdenAnulada(o) {
   return estado.includes('ANULAD') || causal.includes('ANULAD');
 }
 
+function esReconexionExitosa(rec) {
+  if (!rec) return false;
+  const est = normalizarTexto(rec.estado_orden);
+  const cau = normalizarTexto(rec.estado_causal);
+  if (est.includes('ANUL') || cau.includes('ANULAD')) return false;
+  return Boolean(
+    rec.fecha_legalizacion ||
+      rec.final_ejecucion ||
+      est.includes('LEGAL') ||
+      est.includes('EJECUT') ||
+      est.includes('CUMPL') ||
+      est.includes('CERRAD')
+  );
+}
+
 function obtenerTecnico(o) {
   const nom = String(o.nombre_tecnico || '').trim();
   if (nom) return nom;
   const usr = String(o.usuario_legaliza || '').trim();
   if (usr) return usr;
-  const uni = String(o.desunidad || '').trim();
-  if (uni) return uni;
   return 'SIN TÉCNICO';
 }
 
@@ -170,20 +204,36 @@ function agruparConteos(lista, selectorClave) {
     .sort((a, b) => b.cantidad - a.cantidad || a.estado.localeCompare(b.estado, 'es'));
 }
 
+function perteneceAContratoComercial(o, contratoActivo) {
+  if (!contratoActivo) return true;
+  if (o?.contrato_id && contratoActivo.id) {
+    return String(o.contrato_id) === String(contratoActivo.id);
+  }
+  const ref =
+    fechaEnBogotaYmd(o?.fecha_asignacion) ||
+    fechaEnBogotaYmd(o?.fecha_legalizacion) ||
+    fechaEnBogotaYmd(o?.fecha_cambio_estado);
+  if (!ref) return true;
+  const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
+}
+
 function valorParaOrden(fila, key) {
-  if (key === 'ordenReconexion') {
-    return fila.tieneReconexion ? fila.ordenReconexion : null;
-  }
-  if (key === 'tecnicoReconexion') {
-    return fila.tieneReconexion ? fila.tecnicoReconexion : '';
-  }
-  if (key === 'fechaReconexion') {
-    return fila.tieneReconexion ? fila.fechaReconexion : null;
-  }
+  if (key === 'ordenReconexion') return fila.tieneReconexion ? fila.ordenReconexion : null;
+  if (key === 'cuadrillaReconexion') return fila.tieneReconexion ? fila.cuadrillaReconexion : '';
+  if (key === 'tecnicoReconexion') return fila.tieneReconexion ? fila.tecnicoReconexion : '';
+  if (key === 'fechaReconexion') return fila.tieneReconexion ? fila.fechaReconexion : null;
   return fila[key];
 }
 
-export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
+export default function ModuloCruceReconexiones({
+  ordenes = [],
+  zonaActiva,
+  contratoActivo = null
+}) {
   const periodoActual = useMemo(() => obtenerPeriodoActualBogota(), []);
 
   const [registrosZona, setRegistrosZona] = useState([]);
@@ -191,23 +241,22 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const [errorCarga, setErrorCarga] = useState('');
 
   const [busqueda, setBusqueda] = useState('');
-  const [filtroPeriodo, setFiltroPeriodo] = useState(() => obtenerPeriodoActualBogota());
-  const [filtroContrato, setFiltroContrato] = useState('TODOS');
+  const [filtroPeriodo, setFiltroPeriodo] = useState('TODOS');
+  const [filtroContratoUsu, setFiltroContratoUsu] = useState('TODOS');
   const [filtroCiclo, setFiltroCiclo] = useState('TODOS');
   const [filtroTipoOrigen, setFiltroTipoOrigen] = useState('TODOS');
   const [filtroTecnicoOrigen, setFiltroTecnicoOrigen] = useState('TODOS');
   const [estadoReconexion, setEstadoReconexion] = useState('TODOS');
-  const [modoVista, setModoVista] = useState('CONTRATO_PERIODO');
+  const [modoVista, setModoVista] = useState('DETALLE');
   const [contratosExpandidos, setContratosExpandidos] = useState(() => new Set());
 
   const [ordenColumna, setOrdenColumna] = useState({
-    key: 'periodoCartera',
+    key: 'valorDeuda',
     dir: 'desc'
   });
 
   async function cargarOrdenesZona() {
     const zonaId = zonaActiva?.zona_id || zonaActiva?.id;
-
     setCargando(true);
     setErrorCarga('');
 
@@ -221,7 +270,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         let query = supabase
           .from('ordenes_operativas')
           .select(
-            'order_id, zona_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, periodo_factura, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado, fecha_pago, fecha_aplicacion, valor_pago, valor_financiado, valor_deuda, saldo_mora'
+            'order_id, zona_id, contrato_id, zona_operativa_desc, ciclo, descripcion_ciclo, producto, contrato, periodo_factura, direccion, barrio, desunidad, nombre_tecnico, usuario_legaliza, actividad_folio, actividad_desc, estado_orden, estado_causal, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado, fecha_pago, fecha_aplicacion, valor_pago, valor_financiado, valor_deuda, saldo_mora'
           )
           .order('order_id', { ascending: true })
           .range(desde, desde + tamPagina - 1);
@@ -254,9 +303,13 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
   useEffect(() => {
     cargarOrdenesZona();
-  }, [zonaActiva?.zona_id, zonaActiva?.id]);
+  }, [zonaActiva?.zona_id, zonaActiva?.id, contratoActivo?.id]);
 
-  const fuenteBruta = registrosZona.length > 0 ? registrosZona : ordenes;
+  const fuenteBruta = useMemo(() => {
+    const base = registrosZona.length > 0 ? registrosZona : ordenes;
+    if (!contratoActivo) return base;
+    return base.filter((o) => perteneceAContratoComercial(o, contratoActivo));
+  }, [registrosZona, ordenes, contratoActivo]);
 
   const totalAnuladasExcluidas = useMemo(
     () => fuenteBruta.filter((o) => esOrdenAnulada(o)).length,
@@ -276,7 +329,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     let totalOtras = 0;
 
     for (const o of fuenteDatos) {
-      if (esOrdenAnulada(o)) continue;
       const tipo = clasificarFolio(o);
       if (tipo === 'SUSPENSION') {
         totalSusp += 1;
@@ -314,7 +366,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       const tOrig = obtenerTimestamp(orig);
       const prodOrig =
         orig.producto !== null && orig.producto !== undefined ? String(orig.producto).trim() : '';
-
       const candidatas = prodOrig ? mapaReconexionesPorProducto.get(prodOrig) || [] : [];
 
       const reconEncontrada =
@@ -331,9 +382,14 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
       const periodoCartera = normalizarPeriodo(orig.periodo_factura);
       const periodoPago = periodoDesdeFechaPago(orig);
-      const valorPagoNeto =
-        orig._tipoOrigen === 'RECONEXION' ? 0 : Number(orig.valor_pago) || 0;
+      const valorPagoNeto = Number(orig.valor_pago) || 0;
       const valorFinanciado = Number(orig.valor_financiado) || 0;
+
+      const estadoCruce = !reconEncontrada
+        ? 'SIN_RECONEXION'
+        : esReconexionExitosa(reconEncontrada)
+          ? 'EXITOSA'
+          : 'PENDIENTE';
 
       return {
         id: `${orig.order_id}_${reconEncontrada?.order_id || 'SIN'}`,
@@ -349,7 +405,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         contrato: orig.contrato,
         producto: orig.producto,
         direccion: orig.direccion || orig.barrio || '-',
-        cuadrillaOrigen: orig.desunidad || '-',
+        cuadrillaOrigen: orig.desunidad || 'SIN CUADRILLA',
         tecnicoOrigen: obtenerTecnico(orig),
         estadoOrigen: orig.estado_orden || 'SIN ESTADO',
         valorDeuda: orig.valor_deuda ?? null,
@@ -364,10 +420,11 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           orig.fecha_asignacion ||
           null,
         tieneReconexion: Boolean(reconEncontrada),
+        estadoCruce,
         ordenReconexion: reconEncontrada?.order_id || null,
         cuadrillaReconexion: reconEncontrada?.desunidad || '-',
-        tecnicoReconexion: reconEncontrada ? obtenerTecnico(reconEncontrada) : 'SIN TÉCNICO',
-        estadoReconexion: reconEncontrada?.estado_orden || 'Sin reconexión',
+        tecnicoReconexion: reconEncontrada ? obtenerTecnico(reconEncontrada) : '-',
+        estadoReconexion: reconEncontrada?.estado_orden || 'Sin reconexión generada',
         fechaReconexion: reconEncontrada
           ? reconEncontrada.fecha_legalizacion ||
             reconEncontrada.fecha_cambio_estado ||
@@ -382,9 +439,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     pares.sort((a, b) => {
       const cmpPer = compararPeriodoDesc(a.periodoCartera, b.periodoCartera);
       if (cmpPer !== 0) return cmpPer;
-      const cmpCiclo = a.ciclo.localeCompare(b.ciclo, 'es', { numeric: true });
-      if (cmpCiclo !== 0) return cmpCiclo;
-      return Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0);
+      return (Number(b.valorDeuda) || 0) - (Number(a.valorDeuda) || 0);
     });
 
     return {
@@ -409,7 +464,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     return ['TODOS', ...Array.from(set).sort(compararPeriodoDesc)];
   }, [paresOrigenReconexion, periodoActual]);
 
-  const contratosDisponibles = useMemo(() => {
+  const contratosUsuDisponibles = useMemo(() => {
     const set = new Set(
       paresOrigenReconexion
         .map((p) => (p.contrato !== null && p.contrato !== undefined ? String(p.contrato) : ''))
@@ -421,9 +476,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const ciclosDisponibles = useMemo(() => {
     const mapa = new Map();
     for (const p of paresOrigenReconexion) {
-      if (!mapa.has(p.ciclo)) {
-        mapa.set(p.ciclo, p.cicloEtiqueta);
-      }
+      if (!mapa.has(p.ciclo)) mapa.set(p.ciclo, p.cicloEtiqueta);
     }
     const ordenados = Array.from(mapa.entries()).sort((a, b) =>
       a[0].localeCompare(b[0], 'es', { numeric: true })
@@ -460,13 +513,14 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         const coincidePago = p.periodoPago === filtroPeriodo && p.valorPagoNeto > 0;
         if (!coincideCartera && !coincidePago) return false;
       }
-      if (filtroContrato !== 'TODOS' && String(p.contrato || '') !== filtroContrato) {
+      if (filtroContratoUsu !== 'TODOS' && String(p.contrato || '') !== filtroContratoUsu) {
         return false;
       }
       if (filtroCiclo !== 'TODOS' && p.ciclo !== filtroCiclo) return false;
       if (filtroTipoOrigen !== 'TODOS' && p.tipoOrigen !== filtroTipoOrigen) return false;
-      if (estadoReconexion === 'CON_RECONEXION' && !p.tieneReconexion) return false;
-      if (estadoReconexion === 'SIN_RECONEXION' && p.tieneReconexion) return false;
+      if (estadoReconexion === 'EXITOSA' && p.estadoCruce !== 'EXITOSA') return false;
+      if (estadoReconexion === 'PENDIENTE' && p.estadoCruce !== 'PENDIENTE') return false;
+      if (estadoReconexion === 'SIN_RECONEXION' && p.estadoCruce !== 'SIN_RECONEXION') return false;
       if (filtroTecnicoOrigen !== 'TODOS' && p.tecnicoOrigen !== filtroTecnicoOrigen) {
         return false;
       }
@@ -474,26 +528,23 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       if (q) {
         const match =
           String(p.periodoCartera || '').toLowerCase().includes(q) ||
-          String(p.periodoPago || '').toLowerCase().includes(q) ||
           String(p.ciclo || '').toLowerCase().includes(q) ||
-          String(p.descripcionCiclo || '').toLowerCase().includes(q) ||
           String(p.tipoOrigen || '').toLowerCase().includes(q) ||
-          String(p.actividadOrigen || '').toLowerCase().includes(q) ||
           String(p.ordenOrigen || '').toLowerCase().includes(q) ||
           String(p.ordenReconexion || '').toLowerCase().includes(q) ||
           String(p.contrato || '').toLowerCase().includes(q) ||
           String(p.producto || '').toLowerCase().includes(q) ||
+          String(p.cuadrillaOrigen || '').toLowerCase().includes(q) ||
           String(p.tecnicoOrigen || '').toLowerCase().includes(q) ||
+          String(p.cuadrillaReconexion || '').toLowerCase().includes(q) ||
           String(p.tecnicoReconexion || '').toLowerCase().includes(q) ||
           String(p.direccion || '').toLowerCase().includes(q);
         if (!match) return false;
       }
-
       return true;
     });
 
-    const colDef =
-      COLUMNAS_CRUCE.find((c) => c.key === ordenColumna.key) || COLUMNAS_CRUCE[0];
+    const colDef = COLUMNAS_CRUCE.find((c) => c.key === ordenColumna.key) || COLUMNAS_CRUCE[0];
     const factor = ordenColumna.dir === 'asc' ? 1 : -1;
 
     return [...filtradas].sort((a, b) => {
@@ -510,27 +561,17 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         if (vacioA && vacioB) return 0;
         if (vacioA) return 1;
         if (vacioB) return -1;
-
-        const numA = Number(valA);
-        const numB = Number(valB);
-        if (Number.isFinite(numA) && Number.isFinite(numB)) {
-          const cmp = numA - numB;
-          if (cmp !== 0) return cmp * factor;
-        } else {
-          const cmp = String(valA).localeCompare(String(valB), 'es', { numeric: true });
-          if (cmp !== 0) return cmp * factor;
-        }
+        const cmp = Number(valA) - Number(valB);
+        if (cmp !== 0) return cmp * factor;
         return (Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0)) * factor;
       }
 
       if (colDef.tipo === 'date') {
         const timeA = valA ? new Date(valA).getTime() : null;
         const timeB = valB ? new Date(valB).getTime() : null;
-        const invA = timeA === null || Number.isNaN(timeA);
-        const invB = timeB === null || Number.isNaN(timeB);
-        if (invA && invB) return 0;
-        if (invA) return 1;
-        if (invB) return -1;
+        if (timeA === null && timeB === null) return 0;
+        if (timeA === null) return 1;
+        if (timeB === null) return -1;
         const cmp = timeA - timeB;
         if (cmp !== 0) return cmp * factor;
         return (Number(a.ordenOrigen || 0) - Number(b.ordenOrigen || 0)) * factor;
@@ -546,7 +587,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
     paresOrigenReconexion,
     busqueda,
     filtroPeriodo,
-    filtroContrato,
+    filtroContratoUsu,
     filtroCiclo,
     filtroTipoOrigen,
     filtroTecnicoOrigen,
@@ -557,9 +598,10 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
   const resumenFiltrado = useMemo(() => {
     const suspensiones = filasFiltradas.filter((p) => p.tipoOrigen === 'SUSPENSION');
     const seguimientos = filasFiltradas.filter((p) => p.tipoOrigen === 'SEGUIMIENTO');
+    const exitosas = filasFiltradas.filter((p) => p.estadoCruce === 'EXITOSA');
+    const pendientes = filasFiltradas.filter((p) => p.estadoCruce === 'PENDIENTE');
+    const sinRecon = filasFiltradas.filter((p) => p.estadoCruce === 'SIN_RECONEXION');
     const conRecon = filasFiltradas.filter((p) => p.tieneReconexion);
-    const sinRecon = filasFiltradas.filter((p) => !p.tieneReconexion);
-    const seguimientosConRecon = seguimientos.filter((p) => p.tieneReconexion).length;
 
     const filasCarteraPeriodo =
       filtroPeriodo === 'TODOS'
@@ -571,64 +613,25 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
         ? filasFiltradas
         : filasFiltradas.filter((p) => p.periodoPago === filtroPeriodo);
 
-    const totalDeuda = filasCarteraPeriodo.reduce(
-      (acc, p) => acc + (Number(p.valorDeuda) || 0),
-      0
-    );
-    const totalMora = filasCarteraPeriodo.reduce(
-      (acc, p) => acc + (Number(p.saldoMora) || 0),
-      0
-    );
-    const totalPago = filasPagoPeriodo.reduce(
-      (acc, p) => acc + (Number(p.valorPagoNeto) || 0),
-      0
-    );
+    const totalDeuda = filasCarteraPeriodo.reduce((acc, p) => acc + (Number(p.valorDeuda) || 0), 0);
+    const totalMora = filasCarteraPeriodo.reduce((acc, p) => acc + (Number(p.saldoMora) || 0), 0);
+    const totalPago = filasPagoPeriodo.reduce((acc, p) => acc + (Number(p.valorPagoNeto) || 0), 0);
     const totalFinanciado = filasCarteraPeriodo.reduce(
       (acc, p) => acc + (Number(p.valorFinanciado) || 0),
       0
     );
 
-    const q = busqueda.trim().toLowerCase();
-    const reconexionesEnContexto = reconexionesFuente.filter((r) => {
-      if (filtroPeriodo !== 'TODOS') {
-        const perOrd = normalizarPeriodo(r.periodo_factura);
-        const perPag = periodoDesdeFechaPago(r);
-        if (perOrd !== filtroPeriodo && perPag !== filtroPeriodo) return false;
-      }
-      if (filtroContrato !== 'TODOS' && String(r.contrato || '') !== filtroContrato) {
-        return false;
-      }
-      if (filtroCiclo !== 'TODOS' && obtenerCiclo(r) !== filtroCiclo) return false;
-      if (filtroTecnicoOrigen !== 'TODOS' && obtenerTecnico(r) !== filtroTecnicoOrigen) {
-        return false;
-      }
-      if (q) {
-        const match =
-          String(r.ciclo || '').toLowerCase().includes(q) ||
-          String(r.descripcion_ciclo || '').toLowerCase().includes(q) ||
-          String(r.order_id || '').toLowerCase().includes(q) ||
-          String(r.contrato || '').toLowerCase().includes(q) ||
-          String(r.producto || '').toLowerCase().includes(q) ||
-          String(r.nombre_tecnico || '').toLowerCase().includes(q) ||
-          String(r.direccion || '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
-      return true;
-    });
-
-    const ordenesReconUnicasVinculadas = new Set(
-      conRecon.map((p) => p.ordenReconexion).filter((id) => id !== null && id !== undefined)
-    ).size;
+    const deudaSinRecon = sinRecon.reduce((acc, p) => acc + (Number(p.valorDeuda) || 0), 0);
 
     return {
       totalAnalizadas: filasFiltradas.length,
       totalSuspensiones: suspensiones.length,
       totalSeguimientos: seguimientos.length,
-      conRecon: conRecon.length,
+      exitosas: exitosas.length,
+      pendientes: pendientes.length,
       sinRecon: sinRecon.length,
-      seguimientosConRecon,
-      ordenesReconUnicasVinculadas,
-      totalReconexionesFuente: reconexionesEnContexto.length,
+      conRecon: conRecon.length,
+      deudaSinRecon,
       totalDeuda,
       totalMora,
       totalPago,
@@ -636,24 +639,12 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       estadosSuspension: agruparConteos(suspensiones, (p) => p.estadoOrigen),
       estadosSeguimiento: agruparConteos(seguimientos, (p) => p.estadoOrigen),
       estadosReconexionVinculada: agruparConteos(conRecon, (p) => p.estadoReconexion),
-      estadosReconexionFuente: agruparConteos(
-        reconexionesEnContexto,
-        (r) => r.estado_orden || 'SIN ESTADO'
-      )
+      totalReconexionesFuente: reconexionesFuente.length
     };
-  }, [
-    filasFiltradas,
-    reconexionesFuente,
-    filtroPeriodo,
-    filtroContrato,
-    filtroCiclo,
-    filtroTecnicoOrigen,
-    busqueda
-  ]);
+  }, [filasFiltradas, reconexionesFuente.length, filtroPeriodo]);
 
   const resumenPorPeriodo = useMemo(() => {
     const mapa = new Map();
-
     const ensure = (periodo) => {
       const key = periodo || 'SIN_PERIODO';
       if (!mapa.has(key)) {
@@ -663,189 +654,142 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           mora: 0,
           pago: 0,
           financiado: 0,
-          ordenes: 0
+          ordenes: 0,
+          sinRecon: 0
         });
       }
       return mapa.get(key);
     };
 
     for (const f of filasFiltradas) {
-      if (f.periodoCartera) {
-        const entry = ensure(f.periodoCartera);
-        entry.deuda += Number(f.valorDeuda) || 0;
-        entry.mora += Number(f.saldoMora) || 0;
-        entry.financiado += Number(f.valorFinanciado) || 0;
-        entry.ordenes += 1;
-      } else {
-        const entry = ensure('SIN_PERIODO');
-        entry.deuda += Number(f.valorDeuda) || 0;
-        entry.mora += Number(f.saldoMora) || 0;
-        entry.financiado += Number(f.valorFinanciado) || 0;
-        entry.ordenes += 1;
-      }
+      const perCar = f.periodoCartera || 'SIN_PERIODO';
+      const entry = ensure(perCar);
+      entry.deuda += Number(f.valorDeuda) || 0;
+      entry.mora += Number(f.saldoMora) || 0;
+      entry.financiado += Number(f.valorFinanciado) || 0;
+      entry.ordenes += 1;
+      if (!f.tieneReconexion) entry.sinRecon += 1;
 
       if (f.valorPagoNeto > 0) {
-        const pEntry = ensure(f.periodoPago || f.periodoCartera || 'SIN_PERIODO');
+        const pEntry = ensure(f.periodoPago || perCar);
         pEntry.pago += Number(f.valorPagoNeto) || 0;
       }
     }
 
-    return Array.from(mapa.values()).sort((a, b) =>
-      compararPeriodoDesc(a.periodo, b.periodo)
-    );
+    return Array.from(mapa.values()).sort((a, b) => compararPeriodoDesc(a.periodo, b.periodo));
   }, [filasFiltradas]);
 
-  const resumenPorContrato = useMemo(() => {
-    const mapaContrato = new Map();
-
+  const resumenPorContratoUsu = useMemo(() => {
+    const mapa = new Map();
     for (const f of filasFiltradas) {
-      const contratoKey =
+      const key =
         f.contrato !== null && f.contrato !== undefined && String(f.contrato).trim() !== ''
           ? String(f.contrato).trim()
           : 'SIN_CONTRATO';
-      const periodoCarteraKey = f.periodoCartera || 'SIN_PERIODO';
-      const periodoPagoKey = f.periodoPago || f.periodoCartera || 'SIN_PERIODO';
-
-      if (!mapaContrato.has(contratoKey)) {
-        mapaContrato.set(contratoKey, {
-          contrato: contratoKey,
+      if (!mapa.has(key)) {
+        mapa.set(key, {
+          contrato: key,
           deuda: 0,
           mora: 0,
           pago: 0,
           financiado: 0,
           ordenes: 0,
+          sinRecon: 0,
           periodos: new Map()
         });
       }
+      const c = mapa.get(key);
+      c.deuda += Number(f.valorDeuda) || 0;
+      c.mora += Number(f.saldoMora) || 0;
+      c.financiado += Number(f.valorFinanciado) || 0;
+      c.pago += Number(f.valorPagoNeto) || 0;
+      c.ordenes += 1;
+      if (!f.tieneReconexion) c.sinRecon += 1;
 
-      const cEntry = mapaContrato.get(contratoKey);
-      cEntry.deuda += Number(f.valorDeuda) || 0;
-      cEntry.mora += Number(f.saldoMora) || 0;
-      cEntry.financiado += Number(f.valorFinanciado) || 0;
-      cEntry.pago += Number(f.valorPagoNeto) || 0;
-      cEntry.ordenes += 1;
-
-      if (!cEntry.periodos.has(periodoCarteraKey)) {
-        cEntry.periodos.set(periodoCarteraKey, {
-          periodo: periodoCarteraKey,
+      const pKey = f.periodoCartera || 'SIN_PERIODO';
+      if (!c.periodos.has(pKey)) {
+        c.periodos.set(pKey, {
+          periodo: pKey,
           deuda: 0,
           mora: 0,
           pago: 0,
           financiado: 0,
           ordenes: 0,
-          filas: []
+          sinRecon: 0
         });
       }
-      const pCar = cEntry.periodos.get(periodoCarteraKey);
-      pCar.deuda += Number(f.valorDeuda) || 0;
-      pCar.mora += Number(f.saldoMora) || 0;
-      pCar.financiado += Number(f.valorFinanciado) || 0;
-      pCar.ordenes += 1;
-      pCar.filas.push(f);
-
-      if (f.valorPagoNeto > 0 && periodoPagoKey !== periodoCarteraKey) {
-        if (!cEntry.periodos.has(periodoPagoKey)) {
-          cEntry.periodos.set(periodoPagoKey, {
-            periodo: periodoPagoKey,
-            deuda: 0,
-            mora: 0,
-            pago: 0,
-            financiado: 0,
-            ordenes: 0,
-            filas: []
-          });
-        }
-        cEntry.periodos.get(periodoPagoKey).pago += Number(f.valorPagoNeto) || 0;
-      } else if (f.valorPagoNeto > 0) {
-        pCar.pago += Number(f.valorPagoNeto) || 0;
-      }
+      const p = c.periodos.get(pKey);
+      p.deuda += Number(f.valorDeuda) || 0;
+      p.mora += Number(f.saldoMora) || 0;
+      p.financiado += Number(f.valorFinanciado) || 0;
+      p.ordenes += 1;
+      if (!f.tieneReconexion) p.sinRecon += 1;
+      if (f.valorPagoNeto > 0) p.pago += Number(f.valorPagoNeto) || 0;
     }
 
-    return Array.from(mapaContrato.values())
+    return Array.from(mapa.values())
       .map((c) => ({
         ...c,
         periodosLista: Array.from(c.periodos.values()).sort((a, b) =>
           compararPeriodoDesc(a.periodo, b.periodo)
         )
       }))
-      .sort((a, b) => b.deuda - a.deuda || a.contrato.localeCompare(b.contrato, 'es', { numeric: true }));
+      .sort((a, b) => b.deuda - a.deuda);
   }, [filasFiltradas]);
 
   function exportarExcel() {
     const wb = XLSX.utils.book_new();
 
-    const resumenRows = [];
-    for (const c of resumenPorContrato) {
-      resumenRows.push({
-        NIVEL: 'GENERAL_CONTRATO',
-        CONTRATO: c.contrato,
-        PERIODO: 'TODOS_EN_FILTRO',
-        ORDENES: c.ordenes,
-        VALOR_DEUDA: Number(c.deuda.toFixed(2)),
-        SALDO_MORA: Number(c.mora.toFixed(2)),
-        PAGO_NETO: Number(c.pago.toFixed(2)),
-        FINANCIADO: Number(c.financiado.toFixed(2))
-      });
-      for (const p of c.periodosLista) {
-        resumenRows.push({
-          NIVEL: 'PERIODO',
-          CONTRATO: c.contrato,
-          PERIODO: p.periodo,
-          ORDENES: p.ordenes,
-          VALOR_DEUDA: Number(p.deuda.toFixed(2)),
-          SALDO_MORA: Number(p.mora.toFixed(2)),
-          PAGO_NETO: Number(p.pago.toFixed(2)),
-          FINANCIADO: Number(p.financiado.toFixed(2))
-        });
-      }
-    }
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet(resumenRows),
-      'Resumen_Contrato_Periodo'
-    );
+    const resumenRows = resumenPorPeriodo.map((p) => ({
+      PERIODO: p.periodo,
+      ORDENES_SUSP_SEG: p.ordenes,
+      SIN_RECONEXION: p.sinRecon,
+      VALOR_DEUDA: Number(p.deuda.toFixed(2)),
+      SALDO_MORA: Number(p.mora.toFixed(2)),
+      PAGO_NETO: Number(p.pago.toFixed(2)),
+      FINANCIADO: Number(p.financiado.toFixed(2))
+    }));
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(resumenRows), 'Resumen_Periodo');
 
     const detalleRows = filasFiltradas.map((f, i) => ({
       ITEM: i + 1,
+      CONTRATO_COMERCIAL: contratoActivo?.numero_contrato || '',
       ZONA_OPERATIVA: f.zonaOperativaDesc ?? '',
       PERIODO_CARTERA: f.periodoCartera ?? '',
       PERIODO_PAGO: f.periodoPago ?? '',
       CICLO: f.ciclo ?? '',
-      DESCRIPCION_CICLO: f.descripcionCiclo ?? '',
       TIPO_ORIGEN: f.tipoOrigen ?? '',
-      ACTIVIDAD_ORIGEN: f.actividadOrigen ?? '',
-      CONTRATO: f.contrato ?? '',
+      ORDEN_ORIGEN: f.ordenOrigen ?? '',
+      CONTRATO_USUARIO: f.contrato ?? '',
       PRODUCTO: f.producto ?? '',
       DIRECCION: f.direccion ?? '',
-      ORDEN_ORIGEN: f.ordenOrigen ?? '',
+      CUADRILLA_ORIGEN: f.cuadrillaOrigen ?? '',
+      TECNICO_ORIGEN: f.tecnicoOrigen ?? '',
+      ESTADO_ORIGEN: f.estadoOrigen ?? '',
+      FECHA_ORIGEN: formatearFecha(f.fechaOrigen),
       VALOR_DEUDA: f.valorDeuda !== null && f.valorDeuda !== undefined ? Number(f.valorDeuda) : '',
       SALDO_MORA: f.saldoMora !== null && f.saldoMora !== undefined ? Number(f.saldoMora) : '',
       PAGO_NETO: Number(f.valorPagoNeto || 0),
       FINANCIADO: Number(f.valorFinanciado || 0),
       FECHA_PAGO: formatearFecha(f.fechaPago),
-      TECNICO_ORIGEN: f.tecnicoOrigen ?? '',
-      CUADRILLA_ORIGEN: f.cuadrillaOrigen ?? '',
-      FECHA_ORIGEN: formatearFecha(f.fechaOrigen),
-      ESTADO_ORIGEN: f.estadoOrigen ?? '',
+      ESTADO_RECONEXION_CRUCE: f.estadoCruce,
       TIENE_RECONEXION: f.tieneReconexion ? 'SI' : 'NO',
       ORDEN_RECONEXION: f.ordenReconexion ?? '',
-      TECNICO_RECONEXION: f.tieneReconexion ? f.tecnicoReconexion : '',
       CUADRILLA_RECONEXION: f.tieneReconexion ? f.cuadrillaReconexion : '',
-      FECHA_RECONEXION: f.tieneReconexion ? formatearFecha(f.fechaReconexion) : '',
+      TECNICO_RECONEXION: f.tieneReconexion ? f.tecnicoReconexion : '',
       ESTADO_RECONEXION: f.estadoReconexion ?? '',
+      FECHA_RECONEXION: f.tieneReconexion ? formatearFecha(f.fechaReconexion) : '',
       DIAS_ENTRE_ORIGEN_Y_RECON: f.diasTranscurridos ?? ''
     }));
-
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.json_to_sheet(detalleRows),
-      'Detalle_Cruces'
-    );
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detalleRows), 'Cruce_Susp_Recon');
 
     const zonaSlug = String(zonaActiva?.zona_nombre || 'ZONA').replace(/[^a-zA-Z0-9]+/g, '_');
-    const perSlug = filtroPeriodo === 'TODOS' ? 'HISTORICO' : filtroPeriodo.replace(/\s+/g, '_');
+    const contratoSlug = contratoActivo?.numero_contrato
+      ? String(contratoActivo.numero_contrato).replace(/[^a-zA-Z0-9]+/g, '_')
+      : 'TODOS';
+    const perSlug = filtroPeriodo === 'TODOS' ? 'MULTIPERIODO' : filtroPeriodo.replace(/\s+/g, '_');
     const hoy = new Date().toISOString().split('T')[0];
-    XLSX.writeFile(wb, `SUSP_SEG_RECONEXIONES_${zonaSlug}_${perSlug}_${hoy}.xlsx`);
+    XLSX.writeFile(wb, `CRUCE_SUSP_RECON_${zonaSlug}_${contratoSlug}_${perSlug}_${hoy}.xlsx`);
   }
 
   return (
@@ -853,37 +797,24 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400">Suspensiones</p>
-          <p className="text-2xl font-bold text-blue-400 mt-1">
-            {resumenFiltrado.totalSuspensiones}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-1">
-            Seg.: {resumenFiltrado.totalSeguimientos}
-          </p>
+          <p className="text-2xl font-bold text-blue-400 mt-1">{resumenFiltrado.totalSuspensiones}</p>
+          <p className="text-[11px] text-slate-500 mt-1">Seg.: {resumenFiltrado.totalSeguimientos}</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Reconex. vinculadas</p>
-          <p className="text-2xl font-bold text-emerald-400 mt-1">
-            {resumenFiltrado.ordenesReconUnicasVinculadas}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-1">
-            Cruces: {resumenFiltrado.conRecon} ({resumenFiltrado.seguimientosConRecon} seg.)
-          </p>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Reconex. en contexto</p>
-          <p className="text-2xl font-bold text-cyan-400 mt-1">
-            {resumenFiltrado.totalReconexionesFuente}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-1">Período: {filtroPeriodo}</p>
+          <p className="text-xs text-slate-400">Recon. Exitosa</p>
+          <p className="text-2xl font-bold text-emerald-400 mt-1">{resumenFiltrado.exitosas}</p>
+          <p className="text-[11px] text-slate-500 mt-1">Pend.: {resumenFiltrado.pendientes}</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400">Sin reconexión</p>
-          <p className="text-2xl font-bold text-amber-400 mt-1">{resumenFiltrado.sinRecon}</p>
-          <p className="text-[11px] text-slate-500 mt-1">Sobre {resumenFiltrado.totalAnalizadas}</p>
+          <p className="text-2xl font-bold text-rose-400 mt-1">{resumenFiltrado.sinRecon}</p>
+          <p className="text-[11px] text-slate-500 mt-1">
+            Deuda: {formatearMoneda(resumenFiltrado.deudaSinRecon)}
+          </p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Contratos activos</p>
-          <p className="text-2xl font-bold text-white mt-1">{resumenPorContrato.length}</p>
+          <p className="text-xs text-slate-400">Recon. en zona</p>
+          <p className="text-2xl font-bold text-cyan-400 mt-1">{resumenFiltrado.totalReconexionesFuente}</p>
           <p className="text-[11px] text-slate-500 mt-1">Excl. {totalAnuladasExcluidas} anul.</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
@@ -891,33 +822,44 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           <p className="text-lg font-bold text-slate-100 font-mono mt-1">
             {formatearMoneda(resumenFiltrado.totalDeuda)}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1">Mora: {formatearMoneda(resumenFiltrado.totalMora)}</p>
+          <p className="text-[11px] text-slate-500 mt-1">No sumar entre meses</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Recaudo ({filtroPeriodo})</p>
+          <p className="text-xs text-slate-400">Saldo Mora</p>
+          <p className="text-lg font-bold text-amber-300 font-mono mt-1">
+            {formatearMoneda(resumenFiltrado.totalMora)}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-1">Por período</p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">Recaudo</p>
           <p className="text-lg font-bold text-emerald-300 font-mono mt-1">
             {formatearMoneda(resumenFiltrado.totalPago)}
           </p>
           <p className="text-[11px] text-slate-500 mt-1">Por fecha_pago</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Financiado ({filtroPeriodo})</p>
+          <p className="text-xs text-slate-400">Financiado</p>
           <p className="text-lg font-bold text-indigo-300 font-mono mt-1">
             {formatearMoneda(resumenFiltrado.totalFinanciado)}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1">Acuerdos / diferidos</p>
+          <p className="text-[11px] text-slate-500 mt-1">Acuerdos</p>
         </div>
       </div>
 
-      {/* Acumulado por período */}
+      {/* Desglose por período (sin sumar carteras entre meses) */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
-            Acumulado por Período (Cartera por periodo_factura • Recaudo por fecha_pago)
+            Resumen por Período — Contrato {contratoActivo?.numero_contrato || 'Todos'}
           </h4>
-          <span className="text-[11px] text-slate-400">
-            Período actual Bogotá: <strong className="text-white">{periodoActual}</strong>
-          </span>
+          <button
+            type="button"
+            onClick={() => setFiltroPeriodo('TODOS')}
+            className="text-[11px] text-indigo-300 hover:underline cursor-pointer"
+          >
+            Ver todos los períodos
+          </button>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {resumenPorPeriodo.map((p) => (
@@ -933,14 +875,14 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             >
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-indigo-300">{p.periodo}</span>
-                <span className="text-[11px] text-slate-400">{p.ordenes} órd.</span>
+                <span className="text-[11px] text-rose-300 font-mono">{p.sinRecon} sin recon.</span>
               </div>
               <p className="text-sm font-mono font-bold text-white mt-1">
                 {formatearMoneda(p.deuda)}
               </p>
               <div className="flex items-center justify-between text-[11px] text-slate-400 mt-1">
                 <span>Pago: {formatearMoneda(p.pago)}</span>
-                <span>Fin: {formatearMoneda(p.financiado)}</span>
+                <span>{p.ordenes} órd.</span>
               </div>
             </button>
           ))}
@@ -949,64 +891,43 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
 
       {/* Estados */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
-              Estados de Suspensiones (y Seguimientos)
-            </h4>
-            <span className="text-[11px] text-slate-400">
-              {resumenFiltrado.totalSuspensiones} susp. • {resumenFiltrado.totalSeguimientos} seg.
-            </span>
-          </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+          <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
+            Estados de Suspensiones y Seguimientos
+          </h4>
           <div className="flex flex-wrap gap-2">
-            {resumenFiltrado.estadosSuspension.length === 0 ? (
-              <span className="text-xs text-slate-500">Sin suspensiones en el filtro.</span>
-            ) : (
-              resumenFiltrado.estadosSuspension.map((item) => (
-                <span
-                  key={`susp_${item.estado}`}
-                  className="inline-flex items-center gap-1.5 text-xs bg-blue-950/50 border border-blue-800/70 text-blue-200 px-2.5 py-1 rounded-lg"
-                >
-                  <span>{item.estado}</span>
-                  <strong className="font-mono text-white">{item.cantidad}</strong>
-                </span>
-              ))
-            )}
+            {resumenFiltrado.estadosSuspension.map((item) => (
+              <span
+                key={`susp_${item.estado}`}
+                className="inline-flex items-center gap-1.5 text-xs bg-blue-950/50 border border-blue-800/70 text-blue-200 px-2.5 py-1 rounded-lg"
+              >
+                <span>{item.estado}</span>
+                <strong className="font-mono text-white">{item.cantidad}</strong>
+              </span>
+            ))}
+            {resumenFiltrado.estadosSeguimiento.map((item) => (
+              <span
+                key={`seg_${item.estado}`}
+                className="inline-flex items-center gap-1.5 text-xs bg-cyan-950/50 border border-cyan-800/70 text-cyan-200 px-2.5 py-1 rounded-lg"
+              >
+                <span>SEG: {item.estado}</span>
+                <strong className="font-mono text-white">{item.cantidad}</strong>
+              </span>
+            ))}
           </div>
-          {resumenFiltrado.estadosSeguimiento.length > 0 && (
-            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-              <p className="text-[11px] text-slate-400">Seguimientos por estado:</p>
-              <div className="flex flex-wrap gap-2">
-                {resumenFiltrado.estadosSeguimiento.map((item) => (
-                  <span
-                    key={`seg_${item.estado}`}
-                    className="inline-flex items-center gap-1.5 text-[11px] bg-cyan-950/50 border border-cyan-800/70 text-cyan-200 px-2 py-0.5 rounded-md"
-                  >
-                    <span>{item.estado}</span>
-                    <strong className="font-mono text-white">{item.cantidad}</strong>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
-              Estados de Reconexiones
-            </h4>
-            <span className="text-[11px] text-slate-400">
-              {resumenFiltrado.conRecon} vinculadas • {resumenFiltrado.sinRecon} sin recon.
-            </span>
-          </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
+          <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
+            Estados de Reconexiones Vinculadas
+          </h4>
           <div className="flex flex-wrap gap-2">
             {resumenFiltrado.estadosReconexionVinculada.length === 0 ? (
-              <span className="text-xs text-slate-500">Sin reconexiones vinculadas en el filtro.</span>
+              <span className="text-xs text-slate-500">Sin reconexiones vinculadas.</span>
             ) : (
               resumenFiltrado.estadosReconexionVinculada.map((item) => (
                 <span
-                  key={`rec_v_${item.estado}`}
+                  key={`rec_${item.estado}`}
                   className="inline-flex items-center gap-1.5 text-xs bg-emerald-950/50 border border-emerald-800/70 text-emerald-200 px-2.5 py-1 rounded-lg"
                 >
                   <span>{item.estado}</span>
@@ -1015,24 +936,6 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
               ))
             )}
           </div>
-          {resumenFiltrado.estadosReconexionFuente.length > 0 && (
-            <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-              <p className="text-[11px] text-slate-400">
-                Universo de reconexiones en contexto por estado:
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {resumenFiltrado.estadosReconexionFuente.map((item) => (
-                  <span
-                    key={`rec_f_${item.estado}`}
-                    className="inline-flex items-center gap-1.5 text-[11px] bg-slate-800 border border-slate-700 text-slate-200 px-2 py-0.5 rounded-md"
-                  >
-                    <span>{item.estado}</span>
-                    <strong className="font-mono text-emerald-300">{item.cantidad}</strong>
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
@@ -1042,30 +945,18 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           <div>
             <h3 className="font-bold text-sm text-white flex items-center gap-2">
               <GitCompare size={16} className="text-blue-400" />
-              Comparativa Suspensión / Seguimiento vs. Reconexión —{' '}
-              {zonaActiva?.zona_nombre || ''}
+              Cruce Suspensión / Seguimiento vs. Reconexión — {zonaActiva?.zona_nombre || ''}
             </h3>
             <p className="text-xs text-slate-400">
               {cargando
-                ? 'Consultando órdenes de la zona en Supabase...'
-                : `Mostrando ${filasFiltradas.length} registro(s) • Período: ${filtroPeriodo} • Activas: ${conteoInsumos.totalOrdenesProp} (${conteoInsumos.totalSuspensiones} susp., ${conteoInsumos.totalSeguimientos} seg., ${conteoInsumos.totalReconexiones} recon.)`}
+                ? 'Consultando órdenes en Supabase...'
+                : `${filasFiltradas.length} registro(s) • Incluye todas las suspensiones y seguimientos (con o sin reconexión) • Activas: ${conteoInsumos.totalOrdenesProp}`}
             </p>
             {errorCarga && <p className="text-xs text-rose-400 mt-1">{errorCarga}</p>}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg bg-slate-800 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setModoVista('CONTRATO_PERIODO')}
-                className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                  modoVista === 'CONTRATO_PERIODO'
-                    ? 'bg-blue-600 text-white font-medium'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Contrato + Período
-              </button>
               <button
                 type="button"
                 onClick={() => setModoVista('DETALLE')}
@@ -1075,7 +966,18 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
-                Detalle Grilla
+                Grilla Cruce
+              </button>
+              <button
+                type="button"
+                onClick={() => setModoVista('CONTRATO_USU')}
+                className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                  modoVista === 'CONTRATO_USU'
+                    ? 'bg-blue-600 text-white font-medium'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Por Contrato Usu.
               </button>
             </div>
 
@@ -1107,7 +1009,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
               <Search size={14} className="absolute left-2.5 top-2.5 text-slate-400" />
               <input
                 type="text"
-                placeholder="Contrato, producto, orden, técnico..."
+                placeholder="Orden, cuadrilla, técnico, recon..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-3 py-1.5 text-white"
@@ -1124,22 +1026,22 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
             >
               {periodosDisponibles.map((per) => (
                 <option key={per} value={per}>
-                  {per === 'TODOS' ? 'Todos los períodos (acumulado)' : per}
+                  {per === 'TODOS' ? 'Todos los períodos' : per}
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Contrato</label>
+            <label className="block text-slate-400 mb-1">Contrato Usuario</label>
             <select
-              value={filtroContrato}
-              onChange={(e) => setFiltroContrato(e.target.value)}
+              value={filtroContratoUsu}
+              onChange={(e) => setFiltroContratoUsu(e.target.value)}
               className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white"
             >
-              {contratosDisponibles.map((c) => (
+              {contratosUsuDisponibles.map((c) => (
                 <option key={c} value={c}>
-                  {c === 'TODOS' ? 'Todos los contratos' : c}
+                  {c === 'TODOS' ? 'Todos' : c}
                 </option>
               ))}
             </select>
@@ -1176,7 +1078,7 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Tipo / Reconexión</label>
+            <label className="block text-slate-400 mb-1">Tipo / Estado Recon.</label>
             <div className="flex gap-1.5">
               <select
                 value={filtroTipoOrigen}
@@ -1193,21 +1095,22 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                 className="w-1/2 bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-white"
               >
                 <option value="TODOS">Todos</option>
-                <option value="CON_RECONEXION">C/ Rec.</option>
-                <option value="SIN_RECONEXION">Sin Rec.</option>
+                <option value="EXITOSA">Exitosa</option>
+                <option value="PENDIENTE">Pendiente</option>
+                <option value="SIN_RECONEXION">Sin recon.</option>
               </select>
             </div>
           </div>
         </div>
 
-        {/* Vista Contrato + Período */}
-        {modoVista === 'CONTRATO_PERIODO' ? (
+        {modoVista === 'CONTRATO_USU' ? (
           <div className="overflow-x-auto max-h-[60vh]">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
                 <tr>
-                  <th className="p-3">Contrato / Período</th>
+                  <th className="p-3">Contrato Usuario / Período</th>
                   <th className="p-3 text-right">Órdenes</th>
+                  <th className="p-3 text-right">Sin Recon.</th>
                   <th className="p-3 text-right">Deuda</th>
                   <th className="p-3 text-right">Saldo Mora</th>
                   <th className="p-3 text-right">Recaudo</th>
@@ -1215,84 +1118,47 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {cargando ? (
-                  <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-400">
-                      Cargando resumen por contrato y período...
-                    </td>
-                  </tr>
-                ) : resumenPorContrato.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="p-6 text-center text-slate-400">
-                      No hay contratos en el filtro seleccionado.
-                    </td>
-                  </tr>
-                ) : (
-                  resumenPorContrato.map((c) => {
-                    const abierta = contratosExpandidos.has(c.contrato);
-                    return (
-                      <>
-                        <tr
-                          key={`c_${c.contrato}`}
-                          onClick={() => toggleExpandirContrato(c.contrato)}
-                          className="bg-slate-900/90 hover:bg-slate-800/70 cursor-pointer font-semibold"
-                        >
-                          <td className="p-3 font-mono text-white flex items-center gap-2">
-                            {abierta ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                            <span>Contrato {c.contrato}</span>
-                            <span className="text-[11px] font-normal text-slate-400">
-                              ({c.periodosLista.length} período(s))
-                            </span>
-                          </td>
-                          <td className="p-3 text-right font-mono text-slate-200">{c.ordenes}</td>
-                          <td className="p-3 text-right font-mono text-slate-100">
-                            {formatearMoneda(c.deuda)}
-                          </td>
-                          <td className="p-3 text-right font-mono text-amber-300">
-                            {formatearMoneda(c.mora)}
-                          </td>
-                          <td className="p-3 text-right font-mono text-emerald-300">
-                            {formatearMoneda(c.pago)}
-                          </td>
-                          <td className="p-3 text-right font-mono text-indigo-300">
-                            {formatearMoneda(c.financiado)}
-                          </td>
-                        </tr>
-                        {abierta &&
-                          c.periodosLista.map((p) => (
-                            <tr
-                              key={`cp_${c.contrato}_${p.periodo}`}
-                              className="bg-slate-950/70 text-slate-300"
-                            >
-                              <td className="p-2.5 pl-10 font-mono text-indigo-300">
-                                Período {p.periodo}
-                              </td>
-                              <td className="p-2.5 text-right font-mono">{p.ordenes}</td>
-                              <td className="p-2.5 text-right font-mono">
-                                {formatearMoneda(p.deuda)}
-                              </td>
-                              <td className="p-2.5 text-right font-mono text-amber-200">
-                                {formatearMoneda(p.mora)}
-                              </td>
-                              <td className="p-2.5 text-right font-mono text-emerald-200">
-                                {formatearMoneda(p.pago)}
-                              </td>
-                              <td className="p-2.5 text-right font-mono text-indigo-200">
-                                {formatearMoneda(p.financiado)}
-                              </td>
-                            </tr>
-                          ))}
-                      </>
-                    );
-                  })
-                )}
+                {resumenPorContratoUsu.map((c) => {
+                  const abierta = contratosExpandidos.has(c.contrato);
+                  return (
+                    <>
+                      <tr
+                        key={`cu_${c.contrato}`}
+                        onClick={() => toggleExpandirContrato(c.contrato)}
+                        className="bg-slate-900/90 hover:bg-slate-800/70 cursor-pointer font-semibold"
+                      >
+                        <td className="p-3 font-mono text-white flex items-center gap-2">
+                          {abierta ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          <span>Contrato {c.contrato}</span>
+                        </td>
+                        <td className="p-3 text-right font-mono">{c.ordenes}</td>
+                        <td className="p-3 text-right font-mono text-rose-300">{c.sinRecon}</td>
+                        <td className="p-3 text-right font-mono">{formatearMoneda(c.deuda)}</td>
+                        <td className="p-3 text-right font-mono text-amber-300">{formatearMoneda(c.mora)}</td>
+                        <td className="p-3 text-right font-mono text-emerald-300">{formatearMoneda(c.pago)}</td>
+                        <td className="p-3 text-right font-mono text-indigo-300">{formatearMoneda(c.financiado)}</td>
+                      </tr>
+                      {abierta &&
+                        c.periodosLista.map((p) => (
+                          <tr key={`cup_${c.contrato}_${p.periodo}`} className="bg-slate-950/70 text-slate-300">
+                            <td className="p-2.5 pl-10 font-mono text-indigo-300">Período {p.periodo}</td>
+                            <td className="p-2.5 text-right font-mono">{p.ordenes}</td>
+                            <td className="p-2.5 text-right font-mono text-rose-200">{p.sinRecon}</td>
+                            <td className="p-2.5 text-right font-mono">{formatearMoneda(p.deuda)}</td>
+                            <td className="p-2.5 text-right font-mono text-amber-200">{formatearMoneda(p.mora)}</td>
+                            <td className="p-2.5 text-right font-mono text-emerald-200">{formatearMoneda(p.pago)}</td>
+                            <td className="p-2.5 text-right font-mono text-indigo-200">{formatearMoneda(p.financiado)}</td>
+                          </tr>
+                        ))}
+                    </>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         ) : (
-          /* Vista Detalle Grilla */
-          <div className="overflow-x-auto max-h-[60vh]">
-            <table className="w-full text-left text-xs">
+          <div className="overflow-x-auto max-h-[62vh]">
+            <table className="w-full min-w-[1680px] text-left text-xs">
               <thead className="bg-slate-800/95 text-slate-300 uppercase sticky top-0 z-10">
                 <tr>
                   {COLUMNAS_CRUCE.map((col) => {
@@ -1302,16 +1168,11 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                       <th
                         key={col.key}
                         onClick={() => toggleOrdenColumna(col.key)}
-                        title={`Ordenar por ${col.label}`}
                         className={`p-3 cursor-pointer select-none hover:bg-slate-700/80 hover:text-white transition whitespace-nowrap ${
                           esDerecha ? 'text-right' : ''
                         }`}
                       >
-                        <div
-                          className={`inline-flex items-center gap-1.5 ${
-                            esDerecha ? 'justify-end w-full' : ''
-                          }`}
-                        >
+                        <div className={`inline-flex items-center gap-1.5 ${esDerecha ? 'justify-end w-full' : ''}`}>
                           <span>{col.label}</span>
                           {activa ? (
                             ordenColumna.dir === 'asc' ? (
@@ -1329,87 +1190,91 @@ export default function ModuloCruceReconexiones({ ordenes = [], zonaActiva }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {cargando ? (
+                {filasFiltradas.length === 0 ? (
                   <tr>
                     <td colSpan={COLUMNAS_CRUCE.length} className="p-6 text-center text-slate-400">
-                      Cargando registros desde Supabase...
-                    </td>
-                  </tr>
-                ) : filasFiltradas.length === 0 ? (
-                  <tr>
-                    <td colSpan={COLUMNAS_CRUCE.length} className="p-6 text-center text-slate-400">
-                      No hay registros que coincidan con el filtro seleccionado.
+                      {cargando ? 'Cargando registros...' : 'No hay suspensiones ni seguimientos para los filtros seleccionados.'}
                     </td>
                   </tr>
                 ) : (
-                  filasFiltradas.map((f) => (
-                    <tr key={f.id} className="hover:bg-slate-800/40">
-                      <td className="p-3 font-mono text-indigo-300 whitespace-nowrap">
-                        {f.periodoCartera || '-'}
-                      </td>
-                      <td
-                        className="p-3 font-mono font-semibold text-indigo-300 whitespace-nowrap"
-                        title={f.descripcionCiclo || f.ciclo}
+                  filasFiltradas.map((f) => {
+                    const deudaAltaSinRecon =
+                      !f.tieneReconexion && (Number(f.valorDeuda) || 0) >= 500000;
+                    return (
+                      <tr
+                        key={f.id}
+                        className={`hover:bg-slate-800/40 ${deudaAltaSinRecon ? 'bg-rose-950/20' : ''}`}
                       >
-                        {f.ciclo}
-                      </td>
-                      <td className="p-3 font-mono font-semibold text-emerald-300">
-                        {f.producto || '-'}
-                      </td>
-                      <td className="p-3 font-mono text-slate-200">{f.contrato || '-'}</td>
-                      <td className="p-3 whitespace-nowrap">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                            f.tipoOrigen === 'SEGUIMIENTO'
-                              ? 'bg-cyan-950 text-cyan-300 border border-cyan-800'
-                              : 'bg-blue-950 text-blue-300 border border-blue-800'
-                          }`}
-                        >
-                          {f.tipoOrigen}
-                        </span>
-                      </td>
-                      <td
-                        className="p-3 font-mono text-blue-400 font-semibold"
-                        title={f.actividadOrigen}
-                      >
-                        {f.ordenOrigen}
-                      </td>
-                      <td className="p-3 text-right font-mono text-slate-200 whitespace-nowrap">
-                        {formatearMoneda(f.valorDeuda)}
-                      </td>
-                      <td className="p-3 text-right font-mono text-amber-300 whitespace-nowrap">
-                        {formatearMoneda(f.saldoMora)}
-                      </td>
-                      <td className="p-3 text-right font-mono text-emerald-300 whitespace-nowrap">
-                        {formatearMoneda(f.valorPagoNeto)}
-                      </td>
-                      <td className="p-3 text-right font-mono text-indigo-300 whitespace-nowrap">
-                        {formatearMoneda(f.valorFinanciado)}
-                      </td>
-                      <td className="p-3">{f.tecnicoOrigen}</td>
-                      <td className="p-3 whitespace-nowrap">{formatearFecha(f.fechaOrigen)}</td>
-                      <td className="p-3 font-mono">
-                        {f.tieneReconexion ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
-                            <CheckCircle2 size={13} /> {f.ordenReconexion}
+                        <td className="p-3 font-mono text-indigo-300 whitespace-nowrap">
+                          {f.periodoCartera || '-'}
+                        </td>
+                        <td className="p-3 font-mono text-slate-300 whitespace-nowrap">{f.ciclo}</td>
+                        <td className="p-3 font-mono text-emerald-300">{f.producto || '-'}</td>
+                        <td className="p-3 font-mono text-slate-200">{f.contrato || '-'}</td>
+                        <td className="p-3 whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                              f.tipoOrigen === 'SEGUIMIENTO'
+                                ? 'bg-cyan-950 text-cyan-300 border border-cyan-800'
+                                : 'bg-blue-950 text-blue-300 border border-blue-800'
+                            }`}
+                          >
+                            {f.tipoOrigen}
                           </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-amber-400">
-                            <Clock size={13} /> Pendiente
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-3">
-                        {f.tieneReconexion ? f.tecnicoReconexion : '-'}
-                      </td>
-                      <td className="p-3 whitespace-nowrap">
-                        {f.tieneReconexion ? formatearFecha(f.fechaReconexion) : '-'}
-                      </td>
-                      <td className="p-3 text-right font-mono text-slate-300">
-                        {f.diasTranscurridos !== null ? f.diasTranscurridos : '-'}
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td className="p-3 font-mono text-blue-400 font-semibold" title={f.actividadOrigen}>
+                          {f.ordenOrigen}
+                        </td>
+                        <td className="p-3 text-slate-200 whitespace-nowrap">{f.cuadrillaOrigen}</td>
+                        <td className="p-3 text-white whitespace-nowrap">{f.tecnicoOrigen}</td>
+                        <td className="p-3 text-right font-mono text-slate-100 whitespace-nowrap">
+                          {formatearMoneda(f.valorDeuda)}
+                        </td>
+                        <td className="p-3 text-right font-mono text-amber-300 whitespace-nowrap">
+                          {formatearMoneda(f.saldoMora)}
+                        </td>
+                        <td className="p-3 text-right font-mono text-emerald-300 whitespace-nowrap">
+                          {formatearMoneda(f.valorPagoNeto)}
+                        </td>
+                        <td className="p-3 text-right font-mono text-indigo-300 whitespace-nowrap">
+                          {formatearMoneda(f.valorFinanciado)}
+                        </td>
+                        <td className="p-3 whitespace-nowrap">{formatearFecha(f.fechaOrigen)}</td>
+                        <td className="p-3 whitespace-nowrap">
+                          {f.estadoCruce === 'EXITOSA' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 font-semibold">
+                              <CheckCircle2 size={12} /> Exitosa
+                            </span>
+                          )}
+                          {f.estadoCruce === 'PENDIENTE' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800 font-semibold">
+                              <Clock size={12} /> Pendiente
+                            </span>
+                          )}
+                          {f.estadoCruce === 'SIN_RECONEXION' && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800 font-semibold">
+                              <AlertCircle size={12} /> Sin reconexión
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 font-mono text-emerald-300">
+                          {f.tieneReconexion ? f.ordenReconexion : '-'}
+                        </td>
+                        <td className="p-3 text-slate-300 whitespace-nowrap">
+                          {f.tieneReconexion ? f.cuadrillaReconexion : '-'}
+                        </td>
+                        <td className="p-3 text-slate-200 whitespace-nowrap">
+                          {f.tieneReconexion ? f.tecnicoReconexion : '-'}
+                        </td>
+                        <td className="p-3 whitespace-nowrap">
+                          {f.tieneReconexion ? formatearFecha(f.fechaReconexion) : '-'}
+                        </td>
+                        <td className="p-3 text-right font-mono text-slate-300">
+                          {f.diasTranscurridos !== null ? f.diasTranscurridos : '-'}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
