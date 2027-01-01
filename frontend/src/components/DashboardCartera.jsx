@@ -33,16 +33,6 @@ function obtenerHoyBogota() {
   return { anio, mes, dia };
 }
 
-function normalizarPeriodoMmYyyy(raw) {
-  if (!raw) return '';
-  const limpio = String(raw).trim().replace(/\s+/g, ' ');
-  const mMesAnio = /^(\d{1,2})[\s\/\-](\d{4})$/.exec(limpio);
-  if (mMesAnio) return `${mMesAnio[1].padStart(2, '0')} ${mMesAnio[2]}`;
-  const mAnioMes = /^(\d{4})[\s\/\-](\d{1,2})$/.exec(limpio);
-  if (mAnioMes) return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
-  return limpio.toUpperCase();
-}
-
 function compararPeriodoAsc(a, b) {
   const parse = (p) => {
     const m = /^(\d{2})\s+(\d{4})$/.exec(String(p || '').trim());
@@ -146,20 +136,7 @@ function obtenerTimestampOrden(o) {
 
 function obtenerPeriodoMes(o) {
   const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
-  if (perAsig) return perAsig.replace(/\s+/g, '-');
-
-  const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
-  if (per) return per.replace(/\s+/g, '-');
-
-  const ymd = fechaEnBogotaYmd(
-    o?.fecha_legalizacion ||
-      o?.final_ejecucion ||
-      o?.fecha_cambio_estado ||
-      o?.fecha_asignacion
-  );
-  if (!ymd) return 'SIN-ASIGNACION';
-  const [yyyy, mm] = ymd.split('-');
-  return `${yyyy}-${mm}`;
+  return perAsig ? perAsig.replace(/\s+/g, '-') : '';
 }
 
 function obtenerEtiquetaAgrupacion(o, agruparPor) {
@@ -243,7 +220,10 @@ export default function DashboardCartera({
   );
 
   const ordenesActivas = useMemo(
-    () => ordenes.filter((o) => !esOrdenAnulada(o)),
+    () =>
+      ordenes.filter(
+        (o) => !esOrdenAnulada(o) && Boolean(obtenerPeriodoAsignacionMmYyyy(o))
+      ),
     [ordenes]
   );
 
@@ -269,12 +249,14 @@ export default function DashboardCartera({
       const idOrden = String(o?.order_id ?? idx);
       if (tipo === 'RECONEXION') return;
 
+      const periodo = obtenerPeriodoMes(o);
+      if (!periodo) return;
+
       const prod =
         o?.producto !== null && o?.producto !== undefined
           ? String(o.producto).trim()
           : '';
       const zona = String(o?.zona_id || zonaFallback).trim();
-      const periodo = obtenerPeriodoMes(o);
       const key = prod
         ? `Z_${zona}_PROD_${prod}_PER_${periodo}`
         : `ORD_${idOrden}`;
@@ -367,8 +349,8 @@ export default function DashboardCartera({
         if (clave !== filtroResponsable) return false;
       }
       if (periodoEfectivo === 'TODOS') {
-        const ymd = fechaEnBogotaYmd(o.fecha_asignacion || o.fecha_legalizacion);
-        if (!ymd && (desde || hasta)) return false;
+        const ymd = fechaEnBogotaYmd(o.fecha_asignacion);
+        if (!ymd) return false;
         if (desde && ymd < desde) return false;
         if (hasta && ymd > hasta) return false;
       }
@@ -379,10 +361,9 @@ export default function DashboardCartera({
   const desglosePorPeriodo = useMemo(() => {
     const mapa = new Map();
     const asegurar = (per) => {
-      const clave = per || 'SIN-ASIGNACION';
-      if (!mapa.has(clave)) {
-        mapa.set(clave, {
-          periodo: clave,
+      if (!mapa.has(per)) {
+        mapa.set(per, {
+          periodo: per,
           ordenes: 0,
           deuda: 0,
           mora: 0,
@@ -391,10 +372,13 @@ export default function DashboardCartera({
           recuperado: 0
         });
       }
-      return mapa.get(clave);
+      return mapa.get(per);
     };
 
     ordenesFiltradasBase.forEach((o, idx) => {
+      const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
+      if (!perAsig) return;
+
       const idOrden = String(o?.order_id ?? idx);
       const efectivo = mapaEfectivoPorOrden.get(idOrden) || {
         pago: 0,
@@ -405,10 +389,6 @@ export default function DashboardCartera({
         tieneCartera: false
       };
 
-      const perAsig =
-        obtenerPeriodoAsignacionMmYyyy(o) ||
-        normalizarPeriodoMmYyyy(o?.periodo_factura) ||
-        'SIN-ASIGNACION';
       const perPag = obtenerPeriodoPagoMmYyyy(o);
 
       const filaAsig = asegurar(perAsig);
@@ -443,6 +423,9 @@ export default function DashboardCartera({
     const divisorPromedio = Math.max(1, desglosePorPeriodo.length);
 
     ordenesFiltradasBase.forEach((o, idx) => {
+      const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
+      if (!perAsig) return;
+
       const clave = obtenerClaveAgrupacion(o, agruparPor);
       const nombre = obtenerEtiquetaAgrupacion(o, agruparPor);
       const referenciaSecundaria =
@@ -460,8 +443,6 @@ export default function DashboardCartera({
         tieneCartera: false
       };
 
-      const perAsig =
-        obtenerPeriodoAsignacionMmYyyy(o) || normalizarPeriodoMmYyyy(o?.periodo_factura);
       const perPag = obtenerPeriodoPagoMmYyyy(o);
 
       const incluirCartera =
@@ -614,7 +595,8 @@ export default function DashboardCartera({
                   ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
                   : 'Todos los contratos'}
               </strong>{' '}
-              • Período asignación • Modo: <strong className="text-slate-200">{modoConsolidacion}</strong> • Excluidas:{' '}
+              • Período asignación estricto • Modo:{' '}
+              <strong className="text-slate-200">{modoConsolidacion}</strong> • Excluidas:{' '}
               {totalAnuladas} anuladas
             </p>
           </div>
