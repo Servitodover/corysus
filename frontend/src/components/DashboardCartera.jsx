@@ -79,6 +79,13 @@ function fechaEnBogotaYmd(raw) {
   return y && m && day ? `${y}-${m}-${day}` : '';
 }
 
+function obtenerPeriodoAsignacionMmYyyy(o) {
+  const ymd = fechaEnBogotaYmd(o?.fecha_asignacion);
+  if (!ymd) return '';
+  const [yyyy, mm] = ymd.split('-');
+  return `${mm} ${yyyy}`;
+}
+
 function obtenerPeriodoPagoMmYyyy(o) {
   const raw = o?.fecha_pago || o?.fecha_aplicacion;
   const ymd = fechaEnBogotaYmd(raw);
@@ -138,6 +145,9 @@ function obtenerTimestampOrden(o) {
 }
 
 function obtenerPeriodoMes(o) {
+  const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
+  if (perAsig) return perAsig.replace(/\s+/g, '-');
+
   const per = normalizarPeriodoMmYyyy(o?.periodo_factura);
   if (per) return per.replace(/\s+/g, '-');
 
@@ -147,7 +157,7 @@ function obtenerPeriodoMes(o) {
       o?.fecha_cambio_estado ||
       o?.fecha_asignacion
   );
-  if (!ymd) return 'SIN-PERIODO';
+  if (!ymd) return 'SIN-ASIGNACION';
   const [yyyy, mm] = ymd.split('-');
   return `${yyyy}-${mm}`;
 }
@@ -208,7 +218,7 @@ export default function DashboardCartera({
   const periodoActual = `${hoyBogota.mes} ${hoyBogota.anio}`;
 
   const [agruparPor, setAgruparPor] = useState('DESUNIDAD');
-  const [modoConsolidacion, setModoConsolidacion] = useState('PERIODO'); // PERIODO | DESGLOSE | FLUJO | PROMEDIO
+  const [modoConsolidacion, setModoConsolidacion] = useState('PERIODO');
   const [filtroPeriodo, setFiltroPeriodo] = useState(periodoActual);
   const [filtroResponsable, setFiltroResponsable] = useState('TODOS');
   const [actividadSel, setActividadSel] = useState('TODAS');
@@ -240,9 +250,9 @@ export default function DashboardCartera({
   const periodosDisponibles = useMemo(() => {
     const set = new Set([periodoActual]);
     for (const o of ordenesActivas) {
-      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
       const perPag = obtenerPeriodoPagoMmYyyy(o);
-      if (perCar) set.add(perCar);
+      if (perAsig) set.add(perAsig);
       if (perPag) set.add(perPag);
     }
     return ['TODOS', ...Array.from(set).sort(compararPeriodoDesc)];
@@ -250,10 +260,6 @@ export default function DashboardCartera({
 
   const periodoEfectivo = modoConsolidacion === 'PERIODO' ? filtroPeriodo : 'TODOS';
 
-  // Consolidación por zona + producto + período:
-  // - Reconexiones nunca suman pago, financiación ni cartera.
-  // - Entre SUSPENSION y SEGUIMIENTO del mismo ciclo/período, la última acción (priorizando SEGUIMIENTO)
-  //   concentra la cartera sin inflar saldos entre órdenes del mismo producto.
   const mapaEfectivoPorOrden = useMemo(() => {
     const porProductoYPeriodo = new Map();
     const zonaFallback = String(zonaActiva?.zona_id || 'SIN_ZONA').trim();
@@ -361,7 +367,7 @@ export default function DashboardCartera({
         if (clave !== filtroResponsable) return false;
       }
       if (periodoEfectivo === 'TODOS') {
-        const ymd = fechaEnBogotaYmd(o.fecha_legalizacion || o.fecha_asignacion);
+        const ymd = fechaEnBogotaYmd(o.fecha_asignacion || o.fecha_legalizacion);
         if (!ymd && (desde || hasta)) return false;
         if (desde && ymd < desde) return false;
         if (hasta && ymd > hasta) return false;
@@ -373,7 +379,7 @@ export default function DashboardCartera({
   const desglosePorPeriodo = useMemo(() => {
     const mapa = new Map();
     const asegurar = (per) => {
-      const clave = per || 'SIN-PERIODO';
+      const clave = per || 'SIN-ASIGNACION';
       if (!mapa.has(clave)) {
         mapa.set(clave, {
           periodo: clave,
@@ -399,17 +405,20 @@ export default function DashboardCartera({
         tieneCartera: false
       };
 
-      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura) || 'SIN-PERIODO';
+      const perAsig =
+        obtenerPeriodoAsignacionMmYyyy(o) ||
+        normalizarPeriodoMmYyyy(o?.periodo_factura) ||
+        'SIN-ASIGNACION';
       const perPag = obtenerPeriodoPagoMmYyyy(o);
 
-      const filaCar = asegurar(perCar);
-      filaCar.ordenes += 1;
-      filaCar.deuda += efectivo.deuda;
-      filaCar.mora += efectivo.mora;
-      filaCar.financiado += efectivo.financiado;
+      const filaAsig = asegurar(perAsig);
+      filaAsig.ordenes += 1;
+      filaAsig.deuda += efectivo.deuda;
+      filaAsig.mora += efectivo.mora;
+      filaAsig.financiado += efectivo.financiado;
 
       if (efectivo.pago > 0) {
-        const filaPag = asegurar(perPag || perCar);
+        const filaPag = asegurar(perPag || perAsig);
         filaPag.pagos += efectivo.pago;
       }
     });
@@ -451,16 +460,17 @@ export default function DashboardCartera({
         tieneCartera: false
       };
 
-      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perAsig =
+        obtenerPeriodoAsignacionMmYyyy(o) || normalizarPeriodoMmYyyy(o?.periodo_factura);
       const perPag = obtenerPeriodoPagoMmYyyy(o);
 
       const incluirCartera =
         modoConsolidacion === 'PERIODO'
-          ? periodoEfectivo === 'TODOS' || perCar === periodoEfectivo
+          ? periodoEfectivo === 'TODOS' || perAsig === periodoEfectivo
           : modoConsolidacion === 'DESGLOSE'
             ? false
             : ultimoPeriodoCorte
-              ? perCar === ultimoPeriodoCorte.periodo
+              ? perAsig === ultimoPeriodoCorte.periodo
               : false;
 
       const incluirPago =
@@ -604,7 +614,7 @@ export default function DashboardCartera({
                   ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
                   : 'Todos los contratos'}
               </strong>{' '}
-              • Modo: <strong className="text-slate-200">{modoConsolidacion}</strong> • Excluidas:{' '}
+              • Período asignación • Modo: <strong className="text-slate-200">{modoConsolidacion}</strong> • Excluidas:{' '}
               {totalAnuladas} anuladas
             </p>
           </div>
@@ -651,7 +661,7 @@ export default function DashboardCartera({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-2 border-t border-slate-800/80">
           <div>
-            <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
+            <label className="block text-slate-400 mb-1">Período Asignación (MM YYYY)</label>
             <select
               value={filtroPeriodo}
               disabled={modoConsolidacion !== 'PERIODO'}
@@ -737,12 +747,11 @@ export default function DashboardCartera({
         </div>
       </div>
 
-      {/* Cuadro resumen por período (evita sumar carteras entre meses) */}
       {desglosePorPeriodo.length > 1 && (
         <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-indigo-300 flex items-center gap-1.5">
-              <CalendarRange size={15} /> Desglose por Período (sin sumar carteras entre meses)
+              <CalendarRange size={15} /> Desglose por Período de Asignación (sin sumar carteras entre meses)
             </span>
             <span className="text-slate-400">
               {desglosePorPeriodo.length} período(s) en el contrato/filtro
@@ -752,7 +761,7 @@ export default function DashboardCartera({
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-800/80 text-slate-300 uppercase">
                 <tr>
-                  <th className="p-2.5">Período</th>
+                  <th className="p-2.5">Período Asig.</th>
                   <th className="p-2.5 text-right">Órdenes</th>
                   <th className="p-2.5 text-right">Valor Deuda</th>
                   <th className="p-2.5 text-right">Saldo Mora</th>

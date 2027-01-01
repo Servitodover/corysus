@@ -17,7 +17,7 @@ import {
 import { supabase } from '../lib/supabaseClient';
 
 const COLUMNAS_CRUCE = [
-  { key: 'periodoCartera', label: 'Período', tipo: 'string', align: 'left' },
+  { key: 'periodoAsignacion', label: 'Período Asig.', tipo: 'string', align: 'left' },
   { key: 'ciclo', label: 'Ciclo', tipo: 'number', align: 'left' },
   { key: 'producto', label: 'Producto', tipo: 'number', align: 'left' },
   { key: 'contrato', label: 'Contrato Usu.', tipo: 'number', align: 'left' },
@@ -78,6 +78,13 @@ function normalizarPeriodo(valor) {
   const mAnioMes = /^(\d{4})[\s\/\-](\d{1,2})$/.exec(limpio);
   if (mAnioMes) return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
   return limpio.toUpperCase();
+}
+
+function periodoDesdeFechaAsignacion(o) {
+  const ymd = fechaEnBogotaYmd(o?.fecha_asignacion);
+  if (!ymd) return '';
+  const [yyyy, mm] = ymd.split('-');
+  return `${mm} ${yyyy}`;
 }
 
 function periodoDesdeFechaPago(o) {
@@ -376,8 +383,6 @@ export default function ModuloCruceReconexiones({
       });
     }
 
-    // Orden cronológico descendente para asignar la reconexión más cercana posterior
-    // al evento origen inmediato (ej. Seguimiento -> Reconexión) y evitar inflar el resumen.
     const origenesDesc = [...origenes].sort((a, b) => {
       const diff = obtenerTimestamp(b) - obtenerTimestamp(a);
       if (diff !== 0) return diff;
@@ -410,6 +415,8 @@ export default function ModuloCruceReconexiones({
           ? Math.max(0, Math.round(((tRec - tOrig) / 86400000) * 10) / 10)
           : null;
 
+      const periodoAsignacion =
+        periodoDesdeFechaAsignacion(orig) || normalizarPeriodo(orig.periodo_factura);
       const periodoCartera = normalizarPeriodo(orig.periodo_factura);
       const periodoPago = periodoDesdeFechaPago(orig);
       const valorPagoNeto = Number(orig.valor_pago) || 0;
@@ -424,6 +431,7 @@ export default function ModuloCruceReconexiones({
       return {
         id: `${orig.order_id}_${reconCercana?.order_id || 'SIN'}`,
         zonaOperativaDesc: orig.zona_operativa_desc || zonaActiva?.zona_nombre || '',
+        periodoAsignacion,
         periodoCartera,
         periodoPago,
         ciclo: obtenerCiclo(orig),
@@ -468,7 +476,7 @@ export default function ModuloCruceReconexiones({
     });
 
     pares.sort((a, b) => {
-      const cmpPer = compararPeriodoDesc(a.periodoCartera, b.periodoCartera);
+      const cmpPer = compararPeriodoDesc(a.periodoAsignacion, b.periodoAsignacion);
       if (cmpPer !== 0) return cmpPer;
       return (Number(b.valorDeuda) || 0) - (Number(a.valorDeuda) || 0);
     });
@@ -489,7 +497,7 @@ export default function ModuloCruceReconexiones({
   const periodosDisponibles = useMemo(() => {
     const set = new Set([periodoActual]);
     for (const p of paresOrigenReconexion) {
-      if (p.periodoCartera) set.add(p.periodoCartera);
+      if (p.periodoAsignacion) set.add(p.periodoAsignacion);
       if (p.periodoPago) set.add(p.periodoPago);
     }
     return ['TODOS', ...Array.from(set).sort(compararPeriodoDesc)];
@@ -540,9 +548,9 @@ export default function ModuloCruceReconexiones({
     const q = busqueda.trim().toLowerCase();
     const filtradas = paresOrigenReconexion.filter((p) => {
       if (filtroPeriodo !== 'TODOS') {
-        const coincideCartera = p.periodoCartera === filtroPeriodo;
+        const coincideAsignacion = p.periodoAsignacion === filtroPeriodo;
         const coincidePago = p.periodoPago === filtroPeriodo && p.valorPagoNeto > 0;
-        if (!coincideCartera && !coincidePago) return false;
+        if (!coincideAsignacion && !coincidePago) return false;
       }
       if (filtroContratoUsu !== 'TODOS' && String(p.contrato || '') !== filtroContratoUsu) {
         return false;
@@ -558,6 +566,7 @@ export default function ModuloCruceReconexiones({
 
       if (q) {
         const match =
+          String(p.periodoAsignacion || '').toLowerCase().includes(q) ||
           String(p.periodoCartera || '').toLowerCase().includes(q) ||
           String(p.ciclo || '').toLowerCase().includes(q) ||
           String(p.tipoOrigen || '').toLowerCase().includes(q) ||
@@ -579,8 +588,8 @@ export default function ModuloCruceReconexiones({
     const factor = ordenColumna.dir === 'asc' ? 1 : -1;
 
     return [...filtradas].sort((a, b) => {
-      if (colDef.key === 'periodoCartera') {
-        return compararPeriodoDesc(a.periodoCartera, b.periodoCartera) * factor;
+      if (colDef.key === 'periodoAsignacion') {
+        return compararPeriodoDesc(a.periodoAsignacion, b.periodoAsignacion) * factor;
       }
 
       const valA = valorParaOrden(a, colDef.key);
@@ -636,16 +645,16 @@ export default function ModuloCruceReconexiones({
     const conRecon = filasFiltradas.filter((p) => p.tieneReconexion);
 
     const periodosPresentes = new Set(
-      filasFiltradas.map((p) => p.periodoCartera).filter(Boolean)
+      filasFiltradas.map((p) => p.periodoAsignacion).filter(Boolean)
     );
     const esMultiperiodo = filtroPeriodo === 'TODOS' && periodosPresentes.size > 1;
     const ultimoPeriodo = Array.from(periodosPresentes).sort(compararPeriodoDesc)[0] || null;
 
     const filasCarteraRef =
       filtroPeriodo !== 'TODOS'
-        ? filasFiltradas.filter((p) => p.periodoCartera === filtroPeriodo)
+        ? filasFiltradas.filter((p) => p.periodoAsignacion === filtroPeriodo)
         : esMultiperiodo && ultimoPeriodo
-          ? filasFiltradas.filter((p) => p.periodoCartera === ultimoPeriodo)
+          ? filasFiltradas.filter((p) => p.periodoAsignacion === ultimoPeriodo)
           : filasFiltradas;
 
     const filasPagoRef =
@@ -689,7 +698,7 @@ export default function ModuloCruceReconexiones({
   const resumenPorPeriodo = useMemo(() => {
     const mapa = new Map();
     const ensure = (periodo) => {
-      const key = periodo || 'SIN_PERIODO';
+      const key = periodo || 'SIN_ASIGNACION';
       if (!mapa.has(key)) {
         mapa.set(key, {
           periodo: key,
@@ -705,8 +714,8 @@ export default function ModuloCruceReconexiones({
     };
 
     for (const f of filasFiltradas) {
-      const perCar = f.periodoCartera || 'SIN_PERIODO';
-      const entry = ensure(perCar);
+      const perAsig = f.periodoAsignacion || 'SIN_ASIGNACION';
+      const entry = ensure(perAsig);
       entry.deuda += Number(f.valorDeuda) || 0;
       entry.mora += Number(f.saldoMora) || 0;
       entry.financiado += Number(f.valorFinanciado) || 0;
@@ -714,7 +723,7 @@ export default function ModuloCruceReconexiones({
       if (!f.tieneReconexion) entry.sinRecon += 1;
 
       if (f.valorPagoNeto > 0) {
-        const pEntry = ensure(f.periodoPago || perCar);
+        const pEntry = ensure(f.periodoPago || perAsig);
         pEntry.pago += Number(f.valorPagoNeto) || 0;
       }
     }
@@ -749,7 +758,7 @@ export default function ModuloCruceReconexiones({
       c.ordenes += 1;
       if (!f.tieneReconexion) c.sinRecon += 1;
 
-      const pKey = f.periodoCartera || 'SIN_PERIODO';
+      const pKey = f.periodoAsignacion || 'SIN_ASIGNACION';
       if (!c.periodos.has(pKey)) {
         c.periodos.set(pKey, {
           periodo: pKey,
@@ -784,7 +793,7 @@ export default function ModuloCruceReconexiones({
     const wb = XLSX.utils.book_new();
 
     const resumenRows = resumenPorPeriodo.map((p) => ({
-      PERIODO: p.periodo,
+      PERIODO_ASIGNACION: p.periodo,
       ORDENES_SUSP_SEG: p.ordenes,
       SIN_RECONEXION: p.sinRecon,
       VALOR_DEUDA: Number(p.deuda.toFixed(2)),
@@ -798,6 +807,7 @@ export default function ModuloCruceReconexiones({
       ITEM: i + 1,
       CONTRATO_COMERCIAL: contratoActivo?.numero_contrato || '',
       ZONA_OPERATIVA: f.zonaOperativaDesc ?? '',
+      PERIODO_ASIGNACION: f.periodoAsignacion ?? '',
       PERIODO_CARTERA: f.periodoCartera ?? '',
       PERIODO_PAGO: f.periodoPago ?? '',
       CICLO: f.ciclo ?? '',
@@ -895,11 +905,11 @@ export default function ModuloCruceReconexiones({
         </div>
       </div>
 
-      {/* Desglose por período (sin sumar carteras entre meses) */}
+      {/* Desglose por período de asignación */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
-            Resumen por Período — Contrato {contratoActivo?.numero_contrato || 'Todos'}
+            Resumen por Período de Asignación — Contrato {contratoActivo?.numero_contrato || 'Todos'}
           </h4>
           <button
             type="button"
@@ -1066,7 +1076,7 @@ export default function ModuloCruceReconexiones({
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
+            <label className="block text-slate-400 mb-1">Período Asignación (MM YYYY)</label>
             <select
               value={filtroPeriodo}
               onChange={(e) => setFiltroPeriodo(e.target.value)}
@@ -1254,7 +1264,7 @@ export default function ModuloCruceReconexiones({
                         className={`hover:bg-slate-800/40 ${deudaAltaSinRecon ? 'bg-rose-950/20' : ''}`}
                       >
                         <td className="p-3 font-mono text-indigo-300 whitespace-nowrap">
-                          {f.periodoCartera || '-'}
+                          {f.periodoAsignacion || '-'}
                         </td>
                         <td className="p-3 font-mono text-slate-300 whitespace-nowrap">{f.ciclo}</td>
                         <td className="p-3 font-mono text-emerald-300">{f.producto || '-'}</td>

@@ -160,10 +160,8 @@ function perteneceAContratoComercial(o, contratoActivo) {
   if (o?.contrato_id && contratoActivo.id) {
     return String(o.contrato_id) === String(contratoActivo.id);
   }
-  const ref = extraerFechaISO(
-    o?.fecha_asignacion || o?.fecha_legalizacion || o?.fecha_cambio_estado
-  );
-  if (!ref) return true;
+  const ref = extraerFechaISO(o?.fecha_asignacion);
+  if (!ref) return false;
   const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
   const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
   if (ini && ref < ini) return false;
@@ -244,8 +242,9 @@ export default function DashboardEfectividad({
 
   const fuenteCompleta = useMemo(() => {
     const base = registrosZona.length > 0 ? registrosZona : ordenes;
-    if (!contratoActivo) return base;
-    return base.filter((o) => perteneceAContratoComercial(o, contratoActivo));
+    const conAsignacion = base.filter((o) => Boolean(extraerFechaISO(o?.fecha_asignacion)));
+    if (!contratoActivo) return conAsignacion;
+    return conAsignacion.filter((o) => perteneceAContratoComercial(o, contratoActivo));
   }, [registrosZona, ordenes, contratoActivo]);
 
   const totalAnuladasZona = useMemo(
@@ -256,9 +255,10 @@ export default function DashboardEfectividad({
   const ordenesBaseRango = useMemo(() => {
     return fuenteCompleta.filter((o) => {
       if (esOrdenAnulada(o)) return false;
-      const fAsig = extraerFechaISO(o.fecha_asignacion || o.fecha_legalizacion);
-      if (desde && (!fAsig || fAsig < desde)) return false;
-      if (hasta && (!fAsig || fAsig > hasta)) return false;
+      const fAsig = extraerFechaISO(o.fecha_asignacion);
+      if (!fAsig) return false;
+      if (desde && fAsig < desde) return false;
+      if (hasta && fAsig > hasta) return false;
       return true;
     });
   }, [fuenteCompleta, desde, hasta]);
@@ -566,7 +566,7 @@ export default function DashboardEfectividad({
                     contratoActivo
                       ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
                       : 'Todos'
-                  } • Órdenes en contrato: ${fuenteCompleta.length} • Excluidas: ${totalAnuladasZona} anuladas • Filtradas: ${ordenesFiltradas.length}`}
+                  } • Control estricto por fecha_asignacion • Órdenes en contrato: ${fuenteCompleta.length} • Excluidas: ${totalAnuladasZona} anuladas • Filtradas: ${ordenesFiltradas.length}`}
             </p>
             {errorCarga && <p className="text-rose-400 mt-1">{errorCarga}</p>}
           </div>
@@ -640,7 +640,7 @@ export default function DashboardEfectividad({
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Desde</label>
+            <label className="block text-slate-400 mb-1">Asignación desde</label>
             <input
               type="date"
               value={desde}
@@ -650,7 +650,7 @@ export default function DashboardEfectividad({
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">Hasta</label>
+            <label className="block text-slate-400 mb-1">Asignación hasta</label>
             <input
               type="date"
               value={hasta}
@@ -1087,3 +1087,4 @@ export default function DashboardEfectividad({
     </div>
   );
 }
+
