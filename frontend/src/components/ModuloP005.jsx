@@ -154,6 +154,10 @@ export default function ModuloP005({ zonaActiva, usuario, contratoActivo = null 
   const [generando, setGenerando] = useState(false);
 
   useEffect(() => {
+    setContratoVigente(contratoActivo || null);
+  }, [contratoActivo]);
+
+  useEffect(() => {
     if (usuario?.nombre && !responsable) {
       setResponsable(usuario.nombre);
     }
@@ -946,6 +950,7 @@ export default function ModuloP005({ zonaActiva, usuario, contratoActivo = null 
                   </p>
                 </div>
                 <button
+                  type="button"
                   onClick={() => toggleRecepcionFisica(d)}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
                     d.recibida_fisicamente
@@ -971,4 +976,3 @@ export default function ModuloP005({ zonaActiva, usuario, contratoActivo = null 
     </div>
   );
 }
-

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -59,6 +59,31 @@ function normalizarPeriodoFactura(raw) {
     return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
   }
   return limpio;
+}
+
+function extraerFechaISO(valor) {
+  if (!valor) return '';
+  const str = String(valor).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+}
+
+function perteneceAContratoComercial(orden, contratoActivo) {
+  if (!contratoActivo) return true;
+  if (orden?.contrato_id && contratoActivo.id) {
+    return String(orden.contrato_id) === String(contratoActivo.id);
+  }
+  const ref = extraerFechaISO(
+    orden?.fecha_asignacion || orden?.fecha_legalizacion || orden?.fecha_cambio_estado
+  );
+  if (!ref) return true;
+  const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+  const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+  if (ini && ref < ini) return false;
+  if (fin && ref > fin) return false;
+  return true;
 }
 
 function esSuspensionOSeguimiento(orden) {
@@ -203,7 +228,27 @@ async function extraerRegistrosPdf(file) {
   };
 }
 
-export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActualizada }) {
+function resumirPeriodosPreview(registros = []) {
+  const mapa = new Map();
+  for (const r of registros) {
+    const per = normalizarPeriodoFactura(r.periodo_factura) || 'SIN-PERIODO';
+    if (!mapa.has(per)) {
+      mapa.set(per, { periodo: per, ordenes: 0, deuda: 0, mora: 0 });
+    }
+    const acc = mapa.get(per);
+    acc.ordenes += 1;
+    acc.deuda += Number(r.valor_deuda) || 0;
+    acc.mora += Number(r.saldo_mora) || 0;
+  }
+  return Array.from(mapa.values());
+}
+
+export default function ModuloCarteraPDF({
+  zonaActiva,
+  usuario,
+  contratoActivo = null,
+  onCarteraActualizada
+}) {
   const [historial, setHistorial] = useState([]);
   const [totalHistorial, setTotalHistorial] = useState(0);
   const [paginaActual, setPaginaActual] = useState(1);
@@ -218,9 +263,10 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
   useEffect(() => {
     if (zonaActiva?.zona_id) {
       setPaginaActual(1);
+      setPreview(null);
       cargarHistorial(1, tamanoPagina);
     }
-  }, [zonaActiva?.zona_id]);
+  }, [zonaActiva?.zona_id, contratoActivo?.id]);
 
   async function cargarHistorial(pagina = paginaActual, tamano = tamanoPagina) {
     if (!zonaActiva?.zona_id) return;
@@ -228,12 +274,18 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     const desde = (pagina - 1) * tamano;
     const hasta = desde + tamano - 1;
 
-    const { data, count, error: errHist } = await supabase
+    let query = supabase
       .from('importaciones_cartera_pdf')
       .select('*', { count: 'exact' })
       .eq('zona_id', zonaActiva.zona_id)
       .order('creado_en', { ascending: false })
       .range(desde, hasta);
+
+    if (contratoActivo?.id) {
+      query = query.eq('contrato_id', contratoActivo.id);
+    }
+
+    const { data, count, error: errHist } = await query;
 
     if (errHist) {
       setError('Error cargando historial PDF: ' + errHist.message);
@@ -272,12 +324,17 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
       for (const file of files) {
         const parsed = await extraerRegistrosPdf(file);
 
-        const { data: existente } = await supabase
+        let queryDup = supabase
           .from('importaciones_cartera_pdf')
           .select('id, nombre_archivo, creado_en, ordenes_actualizadas')
           .eq('zona_id', zonaActiva.zona_id)
-          .eq('archivo_sha256', parsed.archivo_sha256)
-          .maybeSingle();
+          .eq('archivo_sha256', parsed.archivo_sha256);
+
+        if (contratoActivo?.id) {
+          queryDup = queryDup.eq('contrato_id', contratoActivo.id);
+        }
+
+        const { data: existente } = await queryDup.maybeSingle();
 
         resultados.push({
           ...parsed,
@@ -303,7 +360,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     let query = supabase
       .from('ordenes_operativas')
       .select(
-        'order_id, actividad_folio, actividad_desc, periodo_factura, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+        'order_id, contrato_id, actividad_folio, actividad_desc, periodo_factura, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
       )
       .eq('zona_id', zonaId);
 
@@ -321,6 +378,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
     const idsLimpiar = (candidatas || [])
       .filter((o) => {
         if (Number(o.order_id) === Number(reg.order_id)) return false;
+        if (!perteneceAContratoComercial(o, contratoActivo)) return false;
         if (!esSuspensionOSeguimiento(o)) return false;
         if (normalizarPeriodoFactura(o.periodo_factura) !== periodoClave) return false;
 
@@ -390,7 +448,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
           const { data: rows, error: errQ } = await supabase
             .from('ordenes_operativas')
             .select(
-              'order_id, producto, contrato, periodo_factura, actividad_folio, actividad_desc, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
+              'order_id, contrato_id, producto, contrato, periodo_factura, actividad_folio, actividad_desc, fecha_asignacion, fecha_legalizacion, final_ejecucion, fecha_cambio_estado'
             )
             .eq('zona_id', zonaActiva.zona_id)
             .in('order_id', chunk);
@@ -407,8 +465,9 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
 
         for (const reg of item.registros) {
           const ordenBd = ordenesZonaMap.get(reg.order_id);
-          if (!ordenBd) sinMatchZona += 1;
-          const aplica = ordenBd && esSuspensionOSeguimiento(ordenBd);
+          const matchContrato = ordenBd ? perteneceAContratoComercial(ordenBd, contratoActivo) : false;
+          if (!ordenBd || !matchContrato) sinMatchZona += 1;
+          const aplica = ordenBd && matchContrato && esSuspensionOSeguimiento(ordenBd);
 
           const periodoEfectivo = normalizarPeriodoFactura(reg.periodo_factura || ordenBd?.periodo_factura);
           if (aplica && !periodoEfectivo) totalSinPeriodo += 1;
@@ -421,6 +480,9 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               acta_cedenar_origen: item.nombre_archivo,
               cartera_actualizada_en: ahoraIso
             };
+            if (contratoActivo?.id && !ordenBd.contrato_id) {
+              payloadUpdate.contrato_id = contratoActivo.id;
+            }
             if (reg.valor_deuda !== null) payloadUpdate.valor_deuda = reg.valor_deuda;
             if (reg.saldo_mora !== null) payloadUpdate.saldo_mora = reg.saldo_mora;
             if (reg.periodo_factura) payloadUpdate.periodo_factura = reg.periodo_factura;
@@ -456,22 +518,22 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
             ? `${item.nombre_archivo} [REPROCESADO]`
             : item.nombre_archivo;
 
+        const payloadImp = {
+          empresa_id: zonaActiva.empresa_id,
+          zona_id: zonaActiva.zona_id,
+          nombre_archivo: nombreHistorial,
+          archivo_sha256: item.archivo_sha256,
+          total_paginas: item.total_paginas,
+          ordenes_detectadas: item.registros.length,
+          ordenes_actualizadas: actualizadas,
+          ordenes_no_encontradas: noEncontradas,
+          creado_por: usuario?.nombre || usuario?.email || 'USUARIO'
+        };
+        if (contratoActivo?.id) payloadImp.contrato_id = contratoActivo.id;
+
         const { data: imp, error: errImp } = await supabase
           .from('importaciones_cartera_pdf')
-          .upsert(
-            {
-              empresa_id: zonaActiva.empresa_id,
-              zona_id: zonaActiva.zona_id,
-              nombre_archivo: nombreHistorial,
-              archivo_sha256: item.archivo_sha256,
-              total_paginas: item.total_paginas,
-              ordenes_detectadas: item.registros.length,
-              ordenes_actualizadas: actualizadas,
-              ordenes_no_encontradas: noEncontradas,
-              creado_por: usuario?.nombre || usuario?.email || 'USUARIO'
-            },
-            { onConflict: 'zona_id,archivo_sha256' }
-          )
+          .upsert(payloadImp, { onConflict: 'zona_id,archivo_sha256' })
           .select()
           .single();
 
@@ -494,7 +556,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
       }
 
       setMensaje(
-        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalLimpiadas} anterior(es) puestas en 0 por consolidación, ${totalNoEncontradas} no encontradas/no aplican (${totalSinMatchZona} sin match en esta zona), ${totalSinPeriodo} sin período, ${archivosReprocesados} reprocesado(s), ${archivosOmitidos} duplicado(s) omitido(s).`
+        `Proceso finalizado: ${totalActualizadas} orden(es) actualizadas, ${totalLimpiadas} anterior(es) puestas en 0 por consolidación, ${totalNoEncontradas} no encontradas/no aplican (${totalSinMatchZona} sin match en contrato/zona), ${totalSinPeriodo} sin período, ${archivosReprocesados} reprocesado(s), ${archivosOmitidos} duplicado(s) omitido(s).`
       );
       setPreview(null);
       setPaginaActual(1);
@@ -515,6 +577,15 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
   const inicioRango = totalHistorial === 0 ? 0 : (paginaActual - 1) * tamanoPagina + 1;
   const finRango = Math.min(totalHistorial, paginaActual * tamanoPagina);
 
+  const etiquetaContrato = useMemo(() => {
+    if (!contratoActivo) return 'Todos los contratos de la zona';
+    const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
+    const fin = String(contratoActivo.fecha_fin || '').slice(0, 10);
+    return ini && fin
+      ? `${contratoActivo.numero_contrato} (${ini} a ${fin})`
+      : String(contratoActivo.numero_contrato);
+  }, [contratoActivo]);
+
   return (
     <div className="space-y-6">
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
@@ -525,7 +596,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               Captura de Cartera desde Actas PDF — {zonaActiva?.zona_nombre}
             </h3>
             <p className="text-xs text-slate-400 mt-1">
-              Sube PDFs de suspensión, seguimiento o actas de visita de CEDENAR. Valida por SHA-256, consolida cartera en la última orden del período y pone en 0 las órdenes anteriores.
+              Contrato comercial: <strong className="text-indigo-300">{etiquetaContrato}</strong> • Consolida cartera en la última orden del período y pone en 0 las anteriores del mismo contrato.
             </p>
           </div>
 
@@ -581,20 +652,31 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
             </div>
             <div className="divide-y divide-slate-800 text-xs max-h-72 overflow-y-auto">
               {preview.map((item) => {
-                const sumaDeuda = item.registros.reduce((acc, r) => acc + (r.valor_deuda || 0), 0);
-                const sumaMora = item.registros.reduce((acc, r) => acc + (r.saldo_mora || 0), 0);
+                const porPeriodo = resumirPeriodosPreview(item.registros);
                 return (
                   <div key={item.archivo_sha256} className="p-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
+                    <div className="space-y-1">
                       <p className="font-semibold text-white">{item.nombre_archivo}</p>
                       <p className="text-slate-400">
-                        {item.total_paginas} págs. ({item.paginas_con_texto} con texto) • {item.registros.length} órdenes únicas • Total cartera:{' '}
-                        <strong className="text-slate-200">${sumaDeuda.toLocaleString('es-CO')}</strong> • Cartera en mora:{' '}
-                        <strong className="text-amber-300">${sumaMora.toLocaleString('es-CO')}</strong>
+                        {item.total_paginas} págs. ({item.paginas_con_texto} con texto) • {item.registros.length} órdenes únicas
                         {item.sin_periodo > 0 && (
                           <span className="text-amber-300"> • {item.sin_periodo} sin período</span>
                         )}
                       </p>
+                      {porPeriodo.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-0.5">
+                          {porPeriodo.map((p) => (
+                            <span
+                              key={p.periodo}
+                              className="bg-slate-950/80 border border-slate-800 rounded px-2 py-0.5 text-[11px] text-slate-300"
+                            >
+                              <strong className="text-indigo-300 font-mono">{p.periodo}</strong>: {p.ordenes} órd. • Deuda{' '}
+                              <strong className="text-white">${p.deuda.toLocaleString('es-CO')}</strong> • Mora{' '}
+                              <strong className="text-amber-300">${p.mora.toLocaleString('es-CO')}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {item.total_paginas > 0 && item.registros.length === 0 && (
                         <p className="text-rose-300 mt-1">
                           No se detectaron actas con texto legible en este PDF (revisar si es escaneado o formato distinto).
@@ -664,7 +746,7 @@ export default function ModuloCarteraPDF({ zonaActiva, usuario, onCarteraActuali
               {historial.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="p-5 text-center text-slate-400">
-                    Aún no se han cargado PDFs de cartera en esta zona.
+                    Aún no se han cargado PDFs de cartera para este contrato/zona.
                   </td>
                 </tr>
               ) : (

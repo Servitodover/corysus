@@ -47,7 +47,6 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
   const [cuadrillas, setCuadrillas] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
 
-  // Filtros jerárquicos en la vista maestra: Empresa -> Contrato
   const [filtroEmpresaId, setFiltroEmpresaId] = useState('');
   const [filtroContratoId, setFiltroContratoId] = useState('');
 
@@ -136,12 +135,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
   };
 
   useEffect(() => {
-    if (esSuperAdmin) {
-      cargarTodo();
-    }
+    if (esSuperAdmin) cargarTodo();
   }, [esSuperAdmin]);
 
-  // Contratos disponibles según la empresa seleccionada en la barra superior
   const contratosDisponiblesFiltro = useMemo(() => {
     if (!filtroEmpresaId) return contratos;
     return contratos.filter((c) => c.empresa_id === filtroEmpresaId);
@@ -152,14 +148,17 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
     [contratos, filtroContratoId]
   );
 
-  // Al cambiar empresa en la barra superior, limpiar contrato si no pertenece a esa empresa
   useEffect(() => {
-    if (filtroContratoId && contratoSeleccionado && filtroEmpresaId && contratoSeleccionado.empresa_id !== filtroEmpresaId) {
+    if (
+      filtroContratoId &&
+      contratoSeleccionado &&
+      filtroEmpresaId &&
+      contratoSeleccionado.empresa_id !== filtroEmpresaId
+    ) {
       setFiltroContratoId('');
     }
   }, [filtroEmpresaId, filtroContratoId, contratoSeleccionado]);
 
-  // Listas filtradas para cada grilla
   const empresasFiltradas = useMemo(() => {
     if (!filtroEmpresaId) return empresas;
     return empresas.filter((e) => e.id === filtroEmpresaId);
@@ -180,15 +179,16 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
   }, [contratos, filtroEmpresaId, filtroContratoId]);
 
   const cuadrillasFiltradas = useMemo(() => {
-    let lista = cuadrillas;
     if (contratoSeleccionado) {
-      return lista.filter((c) => c.zona_id === contratoSeleccionado.zona_id);
+      return cuadrillas.filter((c) => c.zona_id === contratoSeleccionado.zona_id);
     }
     if (filtroEmpresaId) {
-      const idsZonasEmpresa = new Set(zonas.filter((z) => z.empresa_id === filtroEmpresaId).map((z) => z.id));
-      return lista.filter((c) => idsZonasEmpresa.has(c.zona_id));
+      const idsZonasEmpresa = new Set(
+        zonas.filter((z) => z.empresa_id === filtroEmpresaId).map((z) => z.id)
+      );
+      return cuadrillas.filter((c) => idsZonasEmpresa.has(c.zona_id));
     }
-    return lista;
+    return cuadrillas;
   }, [cuadrillas, zonas, filtroEmpresaId, contratoSeleccionado]);
 
   const usuariosFiltrados = useMemo(() => {
@@ -252,7 +252,6 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
     });
   };
 
-  // Sincronizar valores por defecto en los formularios cuando no se está editando
   useEffect(() => {
     if (editId) return;
     const empBase = filtroEmpresaId || empresas[0]?.id || '';
@@ -371,7 +370,11 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
 
   const guardarContrato = async (e) => {
     e.preventDefault();
-    if (formContrato.fecha_inicio && formContrato.fecha_fin && formContrato.fecha_fin < formContrato.fecha_inicio) {
+    if (
+      formContrato.fecha_inicio &&
+      formContrato.fecha_fin &&
+      formContrato.fecha_fin < formContrato.fecha_inicio
+    ) {
       mostrarAlerta('error', 'La fecha fin contractual no puede ser menor a la fecha de inicio.');
       return;
     }
@@ -559,6 +562,25 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
         </button>
       </div>
 
+      {mensaje.texto && (
+        <div
+          className={`p-3.5 rounded-lg border text-sm font-medium flex items-center justify-between ${
+            mensaje.tipo === 'error'
+              ? 'bg-red-950/70 border-red-800 text-red-200'
+              : 'bg-emerald-950/70 border-emerald-800 text-emerald-200'
+          }`}
+        >
+          <span>{mensaje.texto}</span>
+          <button
+            type="button"
+            onClick={() => setMensaje({ tipo: '', texto: '' })}
+            className="text-current opacity-80 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Selector jerárquico: Primero Empresa, luego Contrato */}
       <div className={`${cardClass} space-y-4 border-blue-900/50 bg-slate-900/95`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -637,18 +659,28 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 {getEmpresaNombre(contratoSeleccionado.empresa_id)}
               </span>
               <span className="text-slate-400">
-                {zonaDelContratoSel ? `${zonaDelContratoSel.nombre} (Oracle: ${zonaDelContratoSel.operating_zone_id_oracle ?? '—'})` : '—'}
+                {zonaDelContratoSel
+                  ? `${zonaDelContratoSel.nombre} (Oracle: ${zonaDelContratoSel.operating_zone_id_oracle ?? '—'})`
+                  : '—'}
               </span>
             </div>
             <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
               <span className="text-slate-400 block">Vigencia</span>
-              <span className="font-mono text-emerald-400 block">{contratoSeleccionado.fecha_inicio}</span>
+              <span className="font-mono text-emerald-400 block">
+                {contratoSeleccionado.fecha_inicio}
+              </span>
               <span className="font-mono text-slate-300">{contratoSeleccionado.fecha_fin}</span>
             </div>
             <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3 flex flex-col justify-between">
               <div>
                 <span className="text-slate-400 block">Estado / Cuadrillas</span>
-                <span className={contratoSeleccionado.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                <span
+                  className={
+                    contratoSeleccionado.activo
+                      ? 'text-emerald-400 font-semibold'
+                      : 'text-red-400 font-semibold'
+                  }
+                >
                   {contratoSeleccionado.activo ? 'Activo' : 'Inactivo'}
                 </span>
                 <span className="text-slate-400 ml-2">({cuadrillasFiltradas.length} cuadr.)</span>
@@ -667,25 +699,6 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
           </div>
         )}
       </div>
-
-      {mensaje.texto && (
-        <div
-          className={`p-3.5 rounded-lg border text-sm font-medium flex items-center justify-between ${
-            mensaje.tipo === 'error'
-              ? 'bg-red-950/70 border-red-800 text-red-200'
-              : 'bg-emerald-950/70 border-emerald-800 text-emerald-200'
-          }`}
-        >
-          <span>{mensaje.texto}</span>
-          <button
-            type="button"
-            onClick={() => setMensaje({ tipo: '', texto: '' })}
-            className="text-current opacity-80 hover:opacity-100 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       <div className="flex flex-wrap gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800">
         {TABS_CONFIG.map((tab) => {
@@ -742,7 +755,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   required
                   value={formEmpresa.razon_social}
-                  onChange={(e) => setFormEmpresa({ ...formEmpresa, razon_social: e.target.value })}
+                  onChange={(e) =>
+                    setFormEmpresa({ ...formEmpresa, razon_social: e.target.value })
+                  }
                   placeholder="SERVITODO ASOCIADOS S.A.S."
                   className={`${inputClass} uppercase`}
                 />
@@ -751,7 +766,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <label className={labelClass}>Nombre Comercial</label>
                 <input
                   value={formEmpresa.nombre_comercial}
-                  onChange={(e) => setFormEmpresa({ ...formEmpresa, nombre_comercial: e.target.value })}
+                  onChange={(e) =>
+                    setFormEmpresa({ ...formEmpresa, nombre_comercial: e.target.value })
+                  }
                   placeholder="SERVITODO / BGL"
                   className={`${inputClass} uppercase`}
                 />
@@ -920,7 +937,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   type="number"
                   value={formZona.operating_zone_id_oracle}
-                  onChange={(e) => setFormZona({ ...formZona, operating_zone_id_oracle: e.target.value })}
+                  onChange={(e) =>
+                    setFormZona({ ...formZona, operating_zone_id_oracle: e.target.value })
+                  }
                   placeholder="Ej: 332"
                   className={inputClass}
                 />
@@ -965,9 +984,15 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                     <td className="p-3 text-slate-200">{getEmpresaNombre(z.empresa_id)}</td>
                     <td className="p-3 font-mono text-slate-300">{z.codigo_zona}</td>
                     <td className="p-3 font-semibold text-white">{z.nombre}</td>
-                    <td className="p-3 font-mono text-blue-400">{z.operating_zone_id_oracle ?? '—'}</td>
+                    <td className="p-3 font-mono text-blue-400">
+                      {z.operating_zone_id_oracle ?? '—'}
+                    </td>
                     <td className="p-3">
-                      <span className={z.activa ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                      <span
+                        className={
+                          z.activa ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
+                        }
+                      >
                         {z.activa ? 'Activa' : 'Inactiva'}
                       </span>
                     </td>
@@ -1018,7 +1043,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <select
                   required
                   value={formContrato.empresa_id}
-                  onChange={(e) => setFormContrato({ ...formContrato, empresa_id: e.target.value, zona_id: '' })}
+                  onChange={(e) =>
+                    setFormContrato({ ...formContrato, empresa_id: e.target.value, zona_id: '' })
+                  }
                   className={inputClass}
                 >
                   <option value="">Seleccione empresa...</option>
@@ -1039,7 +1066,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 >
                   <option value="">Seleccione zona...</option>
                   {zonas
-                    .filter((z) => !formContrato.empresa_id || z.empresa_id === formContrato.empresa_id)
+                    .filter(
+                      (z) => !formContrato.empresa_id || z.empresa_id === formContrato.empresa_id
+                    )
                     .map((z) => (
                       <option key={z.id} value={z.id}>
                         {z.nombre} ({z.codigo_zona})
@@ -1052,7 +1081,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   required
                   value={formContrato.numero_contrato}
-                  onChange={(e) => setFormContrato({ ...formContrato, numero_contrato: e.target.value })}
+                  onChange={(e) =>
+                    setFormContrato({ ...formContrato, numero_contrato: e.target.value })
+                  }
                   placeholder="751-2026"
                   className={`${inputClass} uppercase`}
                 />
@@ -1062,7 +1093,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   required
                   value={formContrato.nombre_contrato}
-                  onChange={(e) => setFormContrato({ ...formContrato, nombre_contrato: e.target.value })}
+                  onChange={(e) =>
+                    setFormContrato({ ...formContrato, nombre_contrato: e.target.value })
+                  }
                   placeholder="SUSPENSIONES, RECONEXIONES Y RECUPERACIÓN DE CARTERA"
                   className={`${inputClass} uppercase`}
                 />
@@ -1141,17 +1174,20 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                     <td className="p-3 max-w-xs truncate text-slate-200" title={c.nombre_contrato}>
                       {c.nombre_contrato}
                     </td>
-                    <td className="p-3 font-mono text-emerald-400 font-semibold">{c.fecha_inicio}</td>
+                    <td className="p-3 font-mono text-emerald-400 font-semibold">
+                      {c.fecha_inicio}
+                    </td>
                     <td className="p-3 font-mono text-slate-300">{c.fecha_fin}</td>
                     <td className="p-3">
-                      <span className={c.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                      <span
+                        className={
+                          c.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
+                        }
+                      >
                         {c.activo ? 'Activo' : 'Inactivo'}
                       </span>
                     </td>
-                    <td
-                      className="p-3 text-right space-x-2"
-                      onClick={(e) => e.stopPropagation()}
-                    >
+                    <td className="p-3 text-right space-x-2" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         onClick={() => editarContrato(c)}
@@ -1214,7 +1250,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   required
                   value={formCuadrilla.codigo_cuadrilla}
-                  onChange={(e) => setFormCuadrilla({ ...formCuadrilla, codigo_cuadrilla: e.target.value })}
+                  onChange={(e) =>
+                    setFormCuadrilla({ ...formCuadrilla, codigo_cuadrilla: e.target.value })
+                  }
                   placeholder="CUAD-01"
                   className={`${inputClass} uppercase`}
                 />
@@ -1246,7 +1284,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <label className={labelClass}>Nombre Líder</label>
                 <input
                   value={formCuadrilla.lider_nombre}
-                  onChange={(e) => setFormCuadrilla({ ...formCuadrilla, lider_nombre: e.target.value })}
+                  onChange={(e) =>
+                    setFormCuadrilla({ ...formCuadrilla, lider_nombre: e.target.value })
+                  }
                   placeholder="Nombre del líder"
                   className={`${inputClass} uppercase`}
                 />
@@ -1256,7 +1296,10 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   value={formCuadrilla.lider_cedula}
                   onChange={(e) =>
-                    setFormCuadrilla({ ...formCuadrilla, lider_cedula: e.target.value.replace(/\D/g, '') })
+                    setFormCuadrilla({
+                      ...formCuadrilla,
+                      lider_cedula: e.target.value.replace(/\D/g, '')
+                    })
                   }
                   placeholder="Solo números"
                   className={inputClass}
@@ -1266,7 +1309,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <label className={labelClass}>Placa Vehículo</label>
                 <input
                   value={formCuadrilla.placa_vehiculo}
-                  onChange={(e) => setFormCuadrilla({ ...formCuadrilla, placa_vehiculo: e.target.value })}
+                  onChange={(e) =>
+                    setFormCuadrilla({ ...formCuadrilla, placa_vehiculo: e.target.value })
+                  }
                   placeholder="ABC123"
                   className={`${inputClass} uppercase`}
                 />
@@ -1313,13 +1358,19 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                     <td className="p-3 text-slate-200">{getZonaNombre(c.zona_id)}</td>
                     <td className="p-3 font-mono text-slate-300">{c.codigo_cuadrilla}</td>
                     <td className="p-3 font-semibold text-white">{c.nombre}</td>
-                    <td className="p-3 font-mono font-bold text-blue-400">{c.operating_unit_id_oracle ?? '—'}</td>
+                    <td className="p-3 font-mono font-bold text-blue-400">
+                      {c.operating_unit_id_oracle ?? '—'}
+                    </td>
                     <td className="p-3 text-slate-300">
                       {c.lider_nombre || '—'} {c.lider_cedula ? `(${c.lider_cedula})` : ''}
                     </td>
                     <td className="p-3 font-mono text-slate-300">{c.placa_vehiculo || '—'}</td>
                     <td className="p-3">
-                      <span className={c.activa ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                      <span
+                        className={
+                          c.activa ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
+                        }
+                      >
                         {c.activa ? 'Activa' : 'Inactiva'}
                       </span>
                     </td>
@@ -1381,7 +1432,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <input
                   required
                   value={formUsuario.nombre_completo}
-                  onChange={(e) => setFormUsuario({ ...formUsuario, nombre_completo: e.target.value })}
+                  onChange={(e) =>
+                    setFormUsuario({ ...formUsuario, nombre_completo: e.target.value })
+                  }
                   placeholder="NOMBRE COMPLETO"
                   className={`${inputClass} uppercase`}
                 />
@@ -1403,7 +1456,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 <label className={labelClass}>Empresa Asignada</label>
                 <select
                   value={formUsuario.empresa_id}
-                  onChange={(e) => setFormUsuario({ ...formUsuario, empresa_id: e.target.value, zona_id: '' })}
+                  onChange={(e) =>
+                    setFormUsuario({ ...formUsuario, empresa_id: e.target.value, zona_id: '' })
+                  }
                   className={inputClass}
                 >
                   <option value="">Todas / Sin restricción</option>
@@ -1423,7 +1478,9 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                 >
                   <option value="">Todas las zonas</option>
                   {zonas
-                    .filter((z) => !formUsuario.empresa_id || z.empresa_id === formUsuario.empresa_id)
+                    .filter(
+                      (z) => !formUsuario.empresa_id || z.empresa_id === formUsuario.empresa_id
+                    )
                     .map((z) => (
                       <option key={z.id} value={z.id}>
                         {z.nombre}
@@ -1483,7 +1540,11 @@ export default function ModuloConfiguracion({ userEmail, onActualizacionMaestra 
                       {u.zona_id ? getZonaNombre(u.zona_id) : 'Todas'}
                     </td>
                     <td className="p-3">
-                      <span className={u.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'}>
+                      <span
+                        className={
+                          u.activo ? 'text-emerald-400 font-semibold' : 'text-red-400 font-semibold'
+                        }
+                      >
                         {u.activo ? 'Activo' : 'Inactivo'}
                       </span>
                     </td>

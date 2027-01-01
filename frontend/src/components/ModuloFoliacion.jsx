@@ -296,7 +296,7 @@ export default function ModuloFoliacion({
     });
 
     const fechasOrdenadas = Array.from(porDia.keys()).sort((a, b) => a.localeCompare(b));
-    let folioActual = Number(folioInicio) || 1;
+    let folioActual = Math.max(1, Number(folioInicio) || 1);
     let primeraPagina = true;
 
     for (const fechaISO of fechasOrdenadas) {
@@ -518,7 +518,7 @@ export default function ModuloFoliacion({
                 type="number"
                 min={1}
                 value={folioInicialSusp}
-                onChange={(e) => setFolioInicialSusp(Number(e.target.value))}
+                onChange={(e) => setFolioInicialSusp(Math.max(1, Number(e.target.value) || 1))}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono"
               />
             </div>
@@ -553,7 +553,7 @@ export default function ModuloFoliacion({
                 type="number"
                 min={1}
                 value={folioInicialRec}
-                onChange={(e) => setFolioInicialRec(Number(e.target.value))}
+                onChange={(e) => setFolioInicialRec(Math.max(1, Number(e.target.value) || 1))}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono"
               />
             </div>
@@ -588,7 +588,7 @@ export default function ModuloFoliacion({
                 type="number"
                 min={1}
                 value={folioInicialVis}
-                onChange={(e) => setFolioInicialVis(Number(e.target.value))}
+                onChange={(e) => setFolioInicialVis(Math.max(1, Number(e.target.value) || 1))}
                 className="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono"
               />
             </div>

@@ -236,6 +236,34 @@ export default function App() {
 
   const esSuperAdmin = correoUsuario === SUPERADMIN_EMAIL;
 
+  const empresasDisponibles = useMemo(() => {
+    const mapa = new Map();
+    for (const z of contexto?.zonas_disponibles || []) {
+      const key = String(z.empresa_id || z.empresa_nombre || '');
+      if (!key) continue;
+      if (!mapa.has(key)) {
+        mapa.set(key, {
+          empresa_id: z.empresa_id,
+          empresa_nombre: z.empresa_nombre || 'Sin Empresa',
+          nit: z.nit || '',
+          logo_url: z.logo_url || ''
+        });
+      }
+    }
+    return Array.from(mapa.values());
+  }, [contexto?.zonas_disponibles]);
+
+  const zonasDeEmpresa = useMemo(() => {
+    if (!zonaActiva) return contexto?.zonas_disponibles || [];
+    const empKey = String(zonaActiva.empresa_id || zonaActiva.empresa_nombre || '');
+    return (contexto?.zonas_disponibles || []).filter(
+      (z) => String(z.empresa_id || z.empresa_nombre || '') === empKey
+    );
+  }, [contexto?.zonas_disponibles, zonaActiva]);
+
+  const puedeCambiarEmpresa =
+    (esSuperAdmin || contexto?.usuario?.rol === 'ADMIN') && empresasDisponibles.length > 1;
+
   const empresaActiva = useMemo(
     () => ({
       nombre: zonaActiva?.empresa_nombre || '',
@@ -645,7 +673,8 @@ export default function App() {
       compararPeriodoAsc(a.periodo, b.periodo)
     );
 
-    const periodoUnico = filtroPeriodo !== 'TODAS' ? filtroPeriodo : porPeriodo.length === 1 ? porPeriodo[0].periodo : null;
+    const periodoUnico =
+      filtroPeriodo !== 'TODAS' ? filtroPeriodo : porPeriodo.length === 1 ? porPeriodo[0].periodo : null;
     const filaUnica = periodoUnico ? porPeriodoMap.get(periodoUnico) : null;
 
     return {
@@ -786,6 +815,56 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {puedeCambiarEmpresa && (
+            <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
+              <Building2 size={16} className="text-blue-400" />
+              <select
+                value={String(zonaActiva?.empresa_id || zonaActiva?.empresa_nombre || '')}
+                onChange={(e) => {
+                  const empKey = e.target.value;
+                  const primeraZona = (contexto?.zonas_disponibles || []).find(
+                    (z) => String(z.empresa_id || z.empresa_nombre || '') === empKey
+                  );
+                  if (primeraZona) setZonaActiva(primeraZona);
+                }}
+                className="bg-transparent text-sm font-medium text-white focus:outline-none max-w-[240px]"
+                title="Seleccionar empresa"
+              >
+                {empresasDisponibles.map((emp) => (
+                  <option
+                    key={String(emp.empresa_id || emp.empresa_nombre)}
+                    value={String(emp.empresa_id || emp.empresa_nombre)}
+                    className="bg-slate-900"
+                  >
+                    {emp.empresa_nombre}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
+            <MapPin size={16} className="text-emerald-400" />
+            {esSuperAdmin || contexto.usuario.rol === 'ADMIN' || zonasDeEmpresa.length > 1 ? (
+              <select
+                value={zonaActiva?.zona_id || ''}
+                onChange={(e) => {
+                  const sel = zonasDeEmpresa.find((z) => z.zona_id === e.target.value);
+                  if (sel) setZonaActiva(sel);
+                }}
+                className="bg-transparent text-sm font-medium text-white focus:outline-none"
+              >
+                {zonasDeEmpresa.map((z) => (
+                  <option key={z.zona_id} value={z.zona_id} className="bg-slate-900">
+                    {z.zona_nombre}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-sm font-medium">{zonaActiva?.zona_nombre}</span>
+            )}
+          </div>
+
           <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
             <Briefcase size={16} className="text-indigo-400" />
             <select
@@ -804,28 +883,6 @@ export default function App() {
                 </option>
               ))}
             </select>
-          </div>
-
-          <div className="flex items-center gap-2 bg-slate-800 px-3 py-2 rounded-lg border border-slate-700">
-            <MapPin size={16} className="text-emerald-400" />
-            {contexto.usuario.rol === 'ADMIN' ? (
-              <select
-                value={zonaActiva?.zona_id || ''}
-                onChange={(e) => {
-                  const sel = contexto.zonas_disponibles.find((z) => z.zona_id === e.target.value);
-                  setZonaActiva(sel);
-                }}
-                className="bg-transparent text-sm font-medium text-white focus:outline-none"
-              >
-                {contexto.zonas_disponibles.map((z) => (
-                  <option key={z.zona_id} value={z.zona_id} className="bg-slate-900">
-                    {z.empresa_nombre} — {z.zona_nombre}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-sm font-medium">{zonaActiva?.zona_nombre}</span>
-            )}
           </div>
 
           <button
@@ -905,11 +962,19 @@ export default function App() {
         )}
 
         {tab === 'efectividad' && (
-          <DashboardEfectividad ordenes={ordenesContrato} zonaActiva={zonaActiva} />
+          <DashboardEfectividad
+            ordenes={ordenesContrato}
+            zonaActiva={zonaActiva}
+            contratoActivo={contratoActivo}
+          />
         )}
 
         {tab === 'cruce' && (
-          <ModuloCruceReconexiones ordenes={ordenesContrato} zonaActiva={zonaActiva} />
+          <ModuloCruceReconexiones
+            ordenes={ordenesContrato}
+            zonaActiva={zonaActiva}
+            contratoActivo={contratoActivo}
+          />
         )}
 
         {tab === 'sectorizacion' && (
@@ -918,6 +983,7 @@ export default function App() {
             zonaActiva={zonaActiva}
             empresaActiva={empresaActiva}
             usuarioConectado={nombreUsuarioConectado}
+            contratoActivo={contratoActivo}
           />
         )}
 
@@ -1417,16 +1483,25 @@ export default function App() {
         )}
 
         {tab === 'p005' && (
-          <ModuloP005 zonaActiva={zonaActiva} usuario={contexto.usuario} />
+          <ModuloP005
+            zonaActiva={zonaActiva}
+            usuario={contexto.usuario}
+            contratoActivo={contratoActivo}
+          />
         )}
 
         {tab === 'foliacion' && (
-          <ModuloFoliacion ordenes={ordenesContrato} zonaActiva={zonaActiva} />
+          <ModuloFoliacion
+            ordenes={ordenesContrato}
+            zonaActiva={zonaActiva}
+            contratoActivo={contratoActivo}
+          />
         )}
 
         {tab === 'custodia' && (
           <ModuloCustodiaElementos
             zonaActiva={zonaActiva}
+            contratoActivo={contratoActivo}
             alertasReconexion={alertasReconexion}
             onActualizarAlertas={() => cargarDatosZona(zonaActiva.zona_id)}
           />
@@ -1449,6 +1524,7 @@ export default function App() {
           <ModuloCarteraPDF
             zonaActiva={zonaActiva}
             usuario={contexto.usuario}
+			contratoActivo={contratoActivo}
             onCarteraActualizada={() => cargarDatosZona(zonaActiva.zona_id)}
           />
         )}
@@ -1477,4 +1553,3 @@ export default function App() {
     </div>
   );
 }
-

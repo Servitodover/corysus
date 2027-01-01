@@ -209,6 +209,8 @@ export default function ModuloSectorizacionFT005({
   const [generandoPdf, setGenerandoPdf] = useState(false);
   const [errorCarga, setErrorCarga] = useState('');
 
+  const numeroContratoPdf = contratoActivo?.numero_contrato || contrato || 'TODOS';
+
   const etiquetaContrato = useMemo(() => {
     if (contratoActivo?.numero_contrato) {
       const ini = String(contratoActivo.fecha_inicio || '').slice(0, 10);
@@ -221,9 +223,8 @@ export default function ModuloSectorizacionFT005({
   }, [contratoActivo, contrato]);
 
   const slugContrato = useMemo(() => {
-    const base = contratoActivo?.numero_contrato || contrato || 'TODOS';
-    return String(base).replace(/[^a-zA-Z0-9]+/g, '_');
-  }, [contratoActivo, contrato]);
+    return String(numeroContratoPdf).replace(/[^a-zA-Z0-9]+/g, '_');
+  }, [numeroContratoPdf]);
 
   const infoEmpresa = useMemo(() => resolverLogoEmpresa(empresaActiva), [empresaActiva]);
 
@@ -539,8 +540,8 @@ export default function ModuloSectorizacionFT005({
           doc.setFontSize(8);
           doc.text(`${etiquetaCriterio}: ${fechaFmt}`, 13, 32);
           doc.text(`ZONA: ${zonaNombre}`, 74, 32, { maxWidth: 52 });
-          doc.text(`CONTRATO: ${etiquetaContrato}`, 128, 32, { maxWidth: 82 });
-          doc.text(`RESPONSABLE: ${nombreResponsable}`, 212, 32, { maxWidth: 57 });
+          doc.text(`CONTRATO: ${numeroContratoPdf}`, 128, 32, { maxWidth: 78 });
+          doc.text(`RESPONSABLE: ${nombreResponsable}`, 210, 32, { maxWidth: 59 });
         }
       });
 
@@ -587,9 +588,7 @@ export default function ModuloSectorizacionFT005({
           </div>
 
           <div className="text-slate-300">
-            <span className="block text-slate-400 text-[11px] text-slate-400">
-              Contrato Comercial
-            </span>
+            <span className="block text-slate-400 text-[11px]">Contrato Comercial</span>
             <span className="font-semibold text-indigo-300">{etiquetaContrato}</span>
           </div>
 

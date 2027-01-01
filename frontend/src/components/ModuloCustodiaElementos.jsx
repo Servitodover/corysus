@@ -45,6 +45,10 @@ export default function ModuloCustodiaElementos({
   });
 
   useEffect(() => {
+    setContratoVigente(contratoActivo || null);
+  }, [contratoActivo]);
+
+  useEffect(() => {
     if (!zonaActiva?.zona_id) return;
     cargarMaestros();
   }, [zonaActiva?.zona_id, contratoActivo?.id]);
@@ -90,7 +94,11 @@ export default function ModuloCustodiaElementos({
 
       const siguienteDestino = listaContratos.find((c) => c.id !== elegido?.id);
       if (siguienteDestino) {
-        setContratoDestinoId((prev) => prev || siguienteDestino.id);
+        setContratoDestinoId((prev) =>
+          prev && prev !== elegido?.id ? prev : siguienteDestino.id
+        );
+      } else {
+        setContratoDestinoId('');
       }
 
       if (cat?.length > 0) {
@@ -105,14 +113,18 @@ export default function ModuloCustodiaElementos({
     }
   }
 
+  const mapaContratos = useMemo(() => {
+    const m = new Map();
+    for (const c of contratosZona) m.set(c.id, c);
+    return m;
+  }, [contratosZona]);
+
   const inventarioVisible = useMemo(() => {
     if (!contratoVigente?.id) return inventarioCustodia;
     return inventarioCustodia.filter(
       (item) =>
         item.contrato_id === contratoVigente.id ||
-        item.contrato_origen_id === contratoVigente.id ||
-        item.estado_custodia === 'EN_CUSTODIA' ||
-        item.estado_custodia === 'TRANSFERIDO_CONTRATO'
+        item.contrato_origen_id === contratoVigente.id
     );
   }, [inventarioCustodia, contratoVigente?.id]);
 
@@ -120,7 +132,9 @@ export default function ModuloCustodiaElementos({
     () =>
       inventarioCustodia.filter(
         (item) =>
-          item.estado_custodia === 'EN_CUSTODIA' &&
+          (item.estado_custodia === 'EN_CUSTODIA' ||
+            item.estado_custodia === 'TRANSFERIDO_CONTRATO') &&
+          !item.order_id_reconexion &&
           (!contratoVigente?.id || item.contrato_id === contratoVigente.id)
       ),
     [inventarioCustodia, contratoVigente?.id]
@@ -188,11 +202,12 @@ export default function ModuloCustodiaElementos({
   }
 
   async function despacharParaReconexion(alerta) {
+    if (!alerta?.custodia_id) return;
     const { error } = await supabase
       .from('custodia_elementos')
       .update({
         estado_custodia: 'DESPACHADO_RECONEXION',
-        order_id_reconexion: alerta.order_id_reconexion,
+        order_id_reconexion: alerta.order_id_reconexion || null,
         fecha_entrega_reconexion: new Date().toISOString()
       })
       .eq('id', alerta.custodia_id);
@@ -209,10 +224,12 @@ export default function ModuloCustodiaElementos({
       return alert('Selecciona un contrato o contratista destino diferente.');
     }
     if (elementosPendientesTraspaso.length === 0) {
-      return alert('No hay elementos EN_CUSTODIA para traspasar en este contrato.');
+      return alert('No hay elementos pendientes de reconexión para traspasar en este contrato.');
     }
 
     const destinoObj = contratosZona.find((c) => c.id === contratoDestinoId);
+    if (!destinoObj) return alert('No se encontró el contrato destino seleccionado.');
+
     const ids = elementosPendientesTraspaso.map((x) => x.id);
     const ahoraIso = new Date().toISOString();
 
@@ -234,17 +251,20 @@ export default function ModuloCustodiaElementos({
 
       if (error) throw error;
 
-      // Registrar trazabilidad en tabla auxiliar si existe (no bloquea si aún no la creaste)
-      await supabase.from('custodia_traspasos_contrato').insert(
-        ids.map((custodiaId) => ({
-          custodia_id: custodiaId,
-          contrato_origen_id: contratoVigente.id,
-          contrato_destino_id: destinoObj.id,
-          numero_acta_traspaso: actaTraspaso.trim() || null,
-          fecha_traspaso: ahoraIso,
-          observacion: observacionTraspaso.trim() || null
-        }))
-      );
+      try {
+        await supabase.from('custodia_traspasos_contrato').insert(
+          ids.map((custodiaId) => ({
+            custodia_id: custodiaId,
+            contrato_origen_id: contratoVigente.id,
+            contrato_destino_id: destinoObj.id,
+            numero_acta_traspaso: actaTraspaso.trim() || null,
+            fecha_traspaso: ahoraIso,
+            observacion: observacionTraspaso.trim() || null
+          }))
+        );
+      } catch {
+        // Tabla de auditoría opcional: no bloquea el traspaso principal
+      }
 
       setActaTraspaso('');
       setObservacionTraspaso('');
@@ -264,7 +284,8 @@ export default function ModuloCustodiaElementos({
   function exportarExcelOficial() {
     const filas = inventarioVisible.map((item, idx) => ({
       ITEM: idx + 1,
-      CONTRATO_COMERCIAL: contratoVigente?.numero_contrato || '',
+      CONTRATO_ACTUAL: mapaContratos.get(item.contrato_id)?.numero_contrato || contratoVigente?.numero_contrato || '',
+      CONTRATO_ORIGEN: mapaContratos.get(item.contrato_origen_id)?.numero_contrato || '',
       CODIGO: item.codigo_contrato,
       DIRECCION: item.direccion,
       TIPO: item.catalogo_elementos?.nombre || '',
@@ -290,7 +311,6 @@ export default function ModuloCustodiaElementos({
 
   return (
     <div className="space-y-6">
-      {/* Encabezado de contrato y traspaso de cierre */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div>
           <h3 className="font-bold text-sm text-white">
@@ -303,7 +323,7 @@ export default function ModuloCustodiaElementos({
                 ? `${contratoVigente.numero_contrato} (${String(contratoVigente.fecha_inicio || '').slice(0, 10)} a ${String(contratoVigente.fecha_fin || '').slice(0, 10)})`
                 : 'Sin contrato'}
             </strong>{' '}
-            • En custodia para traspaso:{' '}
+            • Pendientes de reconexión para traspaso:{' '}
             <strong className="text-amber-300">{elementosPendientesTraspaso.length}</strong>
           </p>
         </div>
@@ -338,7 +358,7 @@ export default function ModuloCustodiaElementos({
               Entrega de Elementos en Custodia por Cierre Contractual
             </h4>
             <p className="text-slate-300 mt-0.5">
-              Los {elementosPendientesTraspaso.length} elemento(s) pendientes pasarán al contrato/contratista destino y permanecerán vinculados hasta que se genere su reconexión.
+              Los {elementosPendientesTraspaso.length} elemento(s) sin reconexión pasarán al contrato/contratista destino y permanecerán vinculados hasta que se genere su reconexión.
             </p>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -398,7 +418,6 @@ export default function ModuloCustodiaElementos({
         </form>
       )}
 
-      {/* Alertas de Elementos en Bodega que deben salir a Reconexión */}
       {alertasReconexion.length > 0 && (
         <div className="bg-amber-950/40 border border-amber-700/70 rounded-xl p-5">
           <h3 className="font-bold text-amber-300 text-sm mb-3">
@@ -445,7 +464,6 @@ export default function ModuloCustodiaElementos({
         </div>
       )}
 
-      {/* Formulario de Registro Diario al Recibir Actas */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
           <h3 className="font-bold text-white text-sm">
@@ -578,7 +596,6 @@ export default function ModuloCustodiaElementos({
         </form>
       </div>
 
-      {/* Tabla de Inventario en Custodia y Exportación Excel */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-800 flex justify-between items-center">
           <h3 className="font-semibold text-sm">
@@ -606,31 +623,41 @@ export default function ModuloCustodiaElementos({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800">
-              {inventarioVisible.map((item) => (
-                <tr key={item.id} className="hover:bg-slate-800/40">
-                  <td className="p-3 font-mono text-blue-400">{item.numero_acta_retiro}</td>
-                  <td className="p-3 font-mono">{item.codigo_contrato}</td>
-                  <td className="p-3">{item.direccion}</td>
-                  <td className="p-3 font-semibold">{item.catalogo_elementos?.nombre}</td>
-                  <td className="p-3">
-                    {item.cantidad} {item.unidad_medida}
-                  </td>
-                  <td className="p-3">{item.fecha_retiro}</td>
-                  <td className="p-3">
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                        item.estado_custodia === 'EN_CUSTODIA'
-                          ? 'bg-amber-950 text-amber-300 border border-amber-700'
-                          : item.estado_custodia === 'TRANSFERIDO_CONTRATO'
-                            ? 'bg-indigo-950 text-indigo-300 border border-indigo-700'
-                            : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
-                      }`}
-                    >
-                      {item.estado_custodia}
-                    </span>
-                  </td>
-                </tr>
-              ))}
+              {inventarioVisible.map((item) => {
+                const origenNum = mapaContratos.get(item.contrato_origen_id)?.numero_contrato;
+                return (
+                  <tr key={item.id} className="hover:bg-slate-800/40">
+                    <td className="p-3 font-mono text-blue-400">{item.numero_acta_retiro}</td>
+                    <td className="p-3 font-mono">
+                      {item.codigo_contrato}
+                      {item.estado_custodia === 'TRANSFERIDO_CONTRATO' && origenNum && (
+                        <span className="block text-[10px] text-indigo-300">
+                          Origen: {origenNum}
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-3">{item.direccion}</td>
+                    <td className="p-3 font-semibold">{item.catalogo_elementos?.nombre}</td>
+                    <td className="p-3">
+                      {item.cantidad} {item.unidad_medida}
+                    </td>
+                    <td className="p-3">{item.fecha_retiro}</td>
+                    <td className="p-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                          item.estado_custodia === 'EN_CUSTODIA'
+                            ? 'bg-amber-950 text-amber-300 border border-amber-700'
+                            : item.estado_custodia === 'TRANSFERIDO_CONTRATO'
+                              ? 'bg-indigo-950 text-indigo-300 border border-indigo-700'
+                              : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
+                        }`}
+                      >
+                        {item.estado_custodia}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

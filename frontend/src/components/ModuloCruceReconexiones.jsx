@@ -139,11 +139,25 @@ function esOrdenAnulada(o) {
   return estado.includes('ANULAD') || causal.includes('ANULAD');
 }
 
+function esCausalFallo(causalNorm) {
+  if (!causalNorm) return false;
+  return (
+    causalNorm.includes('FALL') ||
+    causalNorm.includes('NO EJECUT') ||
+    causalNorm.includes('NO EFECT') ||
+    causalNorm.includes('NO EXIT') ||
+    causalNorm.includes('NO PROCED') ||
+    causalNorm.includes('RECHAZ') ||
+    causalNorm.includes('IMPOSIB') ||
+    causalNorm.includes('ERROR')
+  );
+}
+
 function esReconexionExitosa(rec) {
   if (!rec) return false;
   const est = normalizarTexto(rec.estado_orden);
   const cau = normalizarTexto(rec.estado_causal);
-  if (est.includes('ANUL') || cau.includes('ANULAD')) return false;
+  if (est.includes('ANUL') || cau.includes('ANULAD') || esCausalFallo(cau)) return false;
   return Boolean(
     rec.fecha_legalizacion ||
       rec.final_ejecucion ||
@@ -362,21 +376,37 @@ export default function ModuloCruceReconexiones({
       });
     }
 
-    const pares = origenes.map((orig) => {
+    // Orden cronológico descendente para asignar la reconexión más cercana posterior
+    // al evento origen inmediato (ej. Seguimiento -> Reconexión) y evitar inflar el resumen.
+    const origenesDesc = [...origenes].sort((a, b) => {
+      const diff = obtenerTimestamp(b) - obtenerTimestamp(a);
+      if (diff !== 0) return diff;
+      return Number(b.order_id || 0) - Number(a.order_id || 0);
+    });
+
+    const reconComputadaPorId = new Set();
+
+    const pares = origenesDesc.map((orig) => {
       const tOrig = obtenerTimestamp(orig);
       const prodOrig =
         orig.producto !== null && orig.producto !== undefined ? String(orig.producto).trim() : '';
       const candidatas = prodOrig ? mapaReconexionesPorProducto.get(prodOrig) || [] : [];
 
-      const reconEncontrada =
+      const reconCercana =
         candidatas.find((rec) => {
           const tRec = obtenerTimestamp(rec);
           return tOrig === 0 || tRec === 0 || tRec >= tOrig;
         }) || null;
 
-      const tRec = reconEncontrada ? obtenerTimestamp(reconEncontrada) : null;
+      const keyRec = reconCercana?.order_id != null ? String(reconCercana.order_id) : '';
+      const esComputadaResumen = Boolean(reconCercana && keyRec && !reconComputadaPorId.has(keyRec));
+      if (esComputadaResumen) {
+        reconComputadaPorId.add(keyRec);
+      }
+
+      const tRec = reconCercana ? obtenerTimestamp(reconCercana) : null;
       const diasTranscurridos =
-        reconEncontrada && tOrig > 0 && tRec > 0
+        reconCercana && tOrig > 0 && tRec > 0
           ? Math.max(0, Math.round(((tRec - tOrig) / 86400000) * 10) / 10)
           : null;
 
@@ -385,14 +415,14 @@ export default function ModuloCruceReconexiones({
       const valorPagoNeto = Number(orig.valor_pago) || 0;
       const valorFinanciado = Number(orig.valor_financiado) || 0;
 
-      const estadoCruce = !reconEncontrada
+      const estadoCruce = !reconCercana
         ? 'SIN_RECONEXION'
-        : esReconexionExitosa(reconEncontrada)
+        : esReconexionExitosa(reconCercana)
           ? 'EXITOSA'
           : 'PENDIENTE';
 
       return {
-        id: `${orig.order_id}_${reconEncontrada?.order_id || 'SIN'}`,
+        id: `${orig.order_id}_${reconCercana?.order_id || 'SIN'}`,
         zonaOperativaDesc: orig.zona_operativa_desc || zonaActiva?.zona_nombre || '',
         periodoCartera,
         periodoPago,
@@ -419,17 +449,18 @@ export default function ModuloCruceReconexiones({
           orig.final_ejecucion ||
           orig.fecha_asignacion ||
           null,
-        tieneReconexion: Boolean(reconEncontrada),
+        tieneReconexion: Boolean(reconCercana),
+        reconComputadaResumen: esComputadaResumen,
         estadoCruce,
-        ordenReconexion: reconEncontrada?.order_id || null,
-        cuadrillaReconexion: reconEncontrada?.desunidad || '-',
-        tecnicoReconexion: reconEncontrada ? obtenerTecnico(reconEncontrada) : '-',
-        estadoReconexion: reconEncontrada?.estado_orden || 'Sin reconexión generada',
-        fechaReconexion: reconEncontrada
-          ? reconEncontrada.fecha_legalizacion ||
-            reconEncontrada.fecha_cambio_estado ||
-            reconEncontrada.final_ejecucion ||
-            reconEncontrada.fecha_asignacion ||
+        ordenReconexion: reconCercana?.order_id || null,
+        cuadrillaReconexion: reconCercana?.desunidad || '-',
+        tecnicoReconexion: reconCercana ? obtenerTecnico(reconCercana) : '-',
+        estadoReconexion: reconCercana?.estado_orden || 'Sin reconexión generada',
+        fechaReconexion: reconCercana
+          ? reconCercana.fecha_legalizacion ||
+            reconCercana.fecha_cambio_estado ||
+            reconCercana.final_ejecucion ||
+            reconCercana.fecha_asignacion ||
             null
           : null,
         diasTranscurridos
@@ -598,25 +629,34 @@ export default function ModuloCruceReconexiones({
   const resumenFiltrado = useMemo(() => {
     const suspensiones = filasFiltradas.filter((p) => p.tipoOrigen === 'SUSPENSION');
     const seguimientos = filasFiltradas.filter((p) => p.tipoOrigen === 'SEGUIMIENTO');
-    const exitosas = filasFiltradas.filter((p) => p.estadoCruce === 'EXITOSA');
-    const pendientes = filasFiltradas.filter((p) => p.estadoCruce === 'PENDIENTE');
+    const computadas = filasFiltradas.filter((p) => p.reconComputadaResumen);
+    const exitosas = computadas.filter((p) => p.estadoCruce === 'EXITOSA');
+    const pendientes = computadas.filter((p) => p.estadoCruce === 'PENDIENTE');
     const sinRecon = filasFiltradas.filter((p) => p.estadoCruce === 'SIN_RECONEXION');
     const conRecon = filasFiltradas.filter((p) => p.tieneReconexion);
 
-    const filasCarteraPeriodo =
-      filtroPeriodo === 'TODOS'
-        ? filasFiltradas
-        : filasFiltradas.filter((p) => p.periodoCartera === filtroPeriodo);
+    const periodosPresentes = new Set(
+      filasFiltradas.map((p) => p.periodoCartera).filter(Boolean)
+    );
+    const esMultiperiodo = filtroPeriodo === 'TODOS' && periodosPresentes.size > 1;
+    const ultimoPeriodo = Array.from(periodosPresentes).sort(compararPeriodoDesc)[0] || null;
 
-    const filasPagoPeriodo =
+    const filasCarteraRef =
+      filtroPeriodo !== 'TODOS'
+        ? filasFiltradas.filter((p) => p.periodoCartera === filtroPeriodo)
+        : esMultiperiodo && ultimoPeriodo
+          ? filasFiltradas.filter((p) => p.periodoCartera === ultimoPeriodo)
+          : filasFiltradas;
+
+    const filasPagoRef =
       filtroPeriodo === 'TODOS'
         ? filasFiltradas
         : filasFiltradas.filter((p) => p.periodoPago === filtroPeriodo);
 
-    const totalDeuda = filasCarteraPeriodo.reduce((acc, p) => acc + (Number(p.valorDeuda) || 0), 0);
-    const totalMora = filasCarteraPeriodo.reduce((acc, p) => acc + (Number(p.saldoMora) || 0), 0);
-    const totalPago = filasPagoPeriodo.reduce((acc, p) => acc + (Number(p.valorPagoNeto) || 0), 0);
-    const totalFinanciado = filasCarteraPeriodo.reduce(
+    const totalDeuda = filasCarteraRef.reduce((acc, p) => acc + (Number(p.valorDeuda) || 0), 0);
+    const totalMora = filasCarteraRef.reduce((acc, p) => acc + (Number(p.saldoMora) || 0), 0);
+    const totalPago = filasPagoRef.reduce((acc, p) => acc + (Number(p.valorPagoNeto) || 0), 0);
+    const totalFinanciado = filasCarteraRef.reduce(
       (acc, p) => acc + (Number(p.valorFinanciado) || 0),
       0
     );
@@ -631,14 +671,17 @@ export default function ModuloCruceReconexiones({
       pendientes: pendientes.length,
       sinRecon: sinRecon.length,
       conRecon: conRecon.length,
+      computadas: computadas.length,
       deudaSinRecon,
+      esMultiperiodo,
+      ultimoPeriodo,
       totalDeuda,
       totalMora,
       totalPago,
       totalFinanciado,
       estadosSuspension: agruparConteos(suspensiones, (p) => p.estadoOrigen),
       estadosSeguimiento: agruparConteos(seguimientos, (p) => p.estadoOrigen),
-      estadosReconexionVinculada: agruparConteos(conRecon, (p) => p.estadoReconexion),
+      estadosReconexionVinculada: agruparConteos(computadas, (p) => p.estadoReconexion),
       totalReconexionesFuente: reconexionesFuente.length
     };
   }, [filasFiltradas, reconexionesFuente.length, filtroPeriodo]);
@@ -774,6 +817,7 @@ export default function ModuloCruceReconexiones({
       FECHA_PAGO: formatearFecha(f.fechaPago),
       ESTADO_RECONEXION_CRUCE: f.estadoCruce,
       TIENE_RECONEXION: f.tieneReconexion ? 'SI' : 'NO',
+      COMPUTADA_EN_RESUMEN: f.reconComputadaResumen ? 'SI' : 'NO',
       ORDEN_RECONEXION: f.ordenReconexion ?? '',
       CUADRILLA_RECONEXION: f.tieneReconexion ? f.cuadrillaReconexion : '',
       TECNICO_RECONEXION: f.tieneReconexion ? f.tecnicoReconexion : '',
@@ -796,14 +840,9 @@ export default function ModuloCruceReconexiones({
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-4">
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Suspensiones</p>
+          <p className="text-xs text-slate-400">Origen: Suspensiones</p>
           <p className="text-2xl font-bold text-blue-400 mt-1">{resumenFiltrado.totalSuspensiones}</p>
           <p className="text-[11px] text-slate-500 mt-1">Seg.: {resumenFiltrado.totalSeguimientos}</p>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Recon. Exitosa</p>
-          <p className="text-2xl font-bold text-emerald-400 mt-1">{resumenFiltrado.exitosas}</p>
-          <p className="text-[11px] text-slate-500 mt-1">Pend.: {resumenFiltrado.pendientes}</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400">Sin reconexión</p>
@@ -813,12 +852,21 @@ export default function ModuloCruceReconexiones({
           </p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Recon. en zona</p>
-          <p className="text-2xl font-bold text-cyan-400 mt-1">{resumenFiltrado.totalReconexionesFuente}</p>
-          <p className="text-[11px] text-slate-500 mt-1">Excl. {totalAnuladasExcluidas} anul.</p>
+          <p className="text-xs text-slate-400">Recon. Pendiente</p>
+          <p className="text-2xl font-bold text-amber-300 mt-1">{resumenFiltrado.pendientes}</p>
+          <p className="text-[11px] text-slate-500 mt-1">Ref. cruce: {resumenFiltrado.conRecon}</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
-          <p className="text-xs text-slate-400">Deuda ({filtroPeriodo})</p>
+          <p className="text-xs text-slate-400">Recon. Exitosa</p>
+          <p className="text-2xl font-bold text-emerald-400 mt-1">{resumenFiltrado.exitosas}</p>
+          <p className="text-[11px] text-slate-500 mt-1">Únicas: {resumenFiltrado.computadas}</p>
+        </div>
+        <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+          <p className="text-xs text-slate-400">
+            {resumenFiltrado.esMultiperiodo
+              ? `Deuda (Corte ${resumenFiltrado.ultimoPeriodo})`
+              : `Deuda (${filtroPeriodo})`}
+          </p>
           <p className="text-lg font-bold text-slate-100 font-mono mt-1">
             {formatearMoneda(resumenFiltrado.totalDeuda)}
           </p>
@@ -829,7 +877,7 @@ export default function ModuloCruceReconexiones({
           <p className="text-lg font-bold text-amber-300 font-mono mt-1">
             {formatearMoneda(resumenFiltrado.totalMora)}
           </p>
-          <p className="text-[11px] text-slate-500 mt-1">Por período</p>
+          <p className="text-[11px] text-slate-500 mt-1">Excl. {totalAnuladasExcluidas} anul.</p>
         </div>
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4">
           <p className="text-xs text-slate-400">Recaudo</p>
@@ -919,7 +967,7 @@ export default function ModuloCruceReconexiones({
 
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 space-y-2">
           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-200">
-            Estados de Reconexiones Vinculadas
+            Estados de Reconexiones Computadas (Únicas)
           </h4>
           <div className="flex flex-wrap gap-2">
             {resumenFiltrado.estadosReconexionVinculada.length === 0 ? (
@@ -950,7 +998,7 @@ export default function ModuloCruceReconexiones({
             <p className="text-xs text-slate-400">
               {cargando
                 ? 'Consultando órdenes en Supabase...'
-                : `${filasFiltradas.length} registro(s) • Incluye todas las suspensiones y seguimientos (con o sin reconexión) • Activas: ${conteoInsumos.totalOrdenesProp}`}
+                : `${filasFiltradas.length} registro(s) • Reconexiones en zona: ${conteoInsumos.totalReconexiones} • Activas: ${conteoInsumos.totalOrdenesProp}`}
             </p>
             {errorCarga && <p className="text-xs text-rose-400 mt-1">{errorCarga}</p>}
           </div>
@@ -1258,7 +1306,16 @@ export default function ModuloCruceReconexiones({
                           )}
                         </td>
                         <td className="p-3 font-mono text-emerald-300">
-                          {f.tieneReconexion ? f.ordenReconexion : '-'}
+                          {f.tieneReconexion ? (
+                            <>
+                              {f.ordenReconexion}
+                              {!f.reconComputadaResumen && (
+                                <span className="ml-1.5 text-[10px] text-slate-400">(ref.)</span>
+                              )}
+                            </>
+                          ) : (
+                            '-'
+                          )}
                         </td>
                         <td className="p-3 text-slate-300 whitespace-nowrap">
                           {f.tieneReconexion ? f.cuadrillaReconexion : '-'}
