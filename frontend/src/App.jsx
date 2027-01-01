@@ -47,7 +47,7 @@ const formatoCOP = new Intl.NumberFormat('es-CO', {
 const COLUMNAS_ORDENES = [
   { key: 'order_id', label: 'Orden', tipo: 'number' },
   { key: 'contrato', label: 'Contrato', tipo: 'number' },
-  { key: 'periodo_factura', label: 'Período', tipo: 'string' },
+  { key: 'periodo_asignacion', label: 'Período Asig.', tipo: 'string' },
   { key: 'direccion', label: 'Dirección', tipo: 'string' },
   { key: 'zona_geografica', label: 'Zona Geográfica', tipo: 'string' },
   { key: 'desunidad', label: 'Cuadrilla', tipo: 'string' },
@@ -103,14 +103,11 @@ function fechaEnBogotaYmd(raw) {
   return y && m && day ? `${y}-${m}-${day}` : '';
 }
 
-function normalizarPeriodoMmYyyy(raw) {
-  if (!raw) return '';
-  const limpio = String(raw).trim().replace(/\s+/g, ' ');
-  const mMesAnio = /^(\d{1,2})[\s\/\-](\d{4})$/.exec(limpio);
-  if (mMesAnio) return `${mMesAnio[1].padStart(2, '0')} ${mMesAnio[2]}`;
-  const mAnioMes = /^(\d{4})[\s\/\-](\d{1,2})$/.exec(limpio);
-  if (mAnioMes) return `${mAnioMes[2].padStart(2, '0')} ${mAnioMes[1]}`;
-  return limpio.toUpperCase();
+function obtenerPeriodoAsignacionMmYyyy(o) {
+  const ymd = fechaEnBogotaYmd(o?.fecha_asignacion);
+  if (!ymd) return '';
+  const [yyyy, mm] = ymd.split('-');
+  return `${mm} ${yyyy}`;
 }
 
 function obtenerPeriodoPagoMmYyyy(o) {
@@ -459,9 +456,9 @@ export default function App() {
   const opcionesPeriodo = useMemo(() => {
     const set = new Set([periodoActual]);
     for (const o of ordenesContrato) {
-      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
+      const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
       const perPag = obtenerPeriodoPagoMmYyyy(o);
-      if (perCar) set.add(perCar);
+      if (perAsig) set.add(perAsig);
       if (perPag) set.add(perPag);
     }
     return ['TODAS', ...Array.from(set).sort(compararPeriodoDesc)];
@@ -502,7 +499,7 @@ export default function App() {
     const valores = new Set(
       ordenesContrato.map((o) => (o.estado_causal || '').trim()).filter(Boolean)
     );
-    return ['TODOS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
+    return ['TODAS', ...Array.from(valores).sort((a, b) => a.localeCompare(b, 'es'))];
   }, [ordenesContrato]);
 
   function toggleOrdenColumna(key) {
@@ -537,14 +534,14 @@ export default function App() {
 
     const filtradas = ordenesContrato.filter((o) => {
       const tecVisible = obtenerTecnicoVisible(o);
+      const perAsig = obtenerPeriodoAsignacionMmYyyy(o);
 
       if (filtroPeriodo !== 'TODAS') {
-        const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura);
         const perPag = obtenerPeriodoPagoMmYyyy(o);
         const pago = esReconexionOrden(o) ? 0 : Number(o?.valor_pago) || 0;
-        const coincideCartera = perCar === filtroPeriodo;
+        const coincideAsignacion = perAsig === filtroPeriodo;
         const coincidePago = perPag === filtroPeriodo && pago > 0;
-        if (!coincideCartera && !coincidePago) return false;
+        if (!coincideAsignacion && !coincidePago) return false;
       }
 
       if (q) {
@@ -552,7 +549,7 @@ export default function App() {
           String(o.order_id ?? '').trim().toLowerCase().includes(q) ||
           String(o.contrato ?? '').trim().toLowerCase().includes(q) ||
           String(o.producto ?? '').trim().toLowerCase().includes(q) ||
-          normalizarPeriodoMmYyyy(o.periodo_factura).toLowerCase().includes(q) ||
+          perAsig.toLowerCase().includes(q) ||
           (o.direccion || '').toLowerCase().includes(q) ||
           (o.zona_geografica || '').toLowerCase().includes(q) ||
           (o.desunidad || '').toLowerCase().includes(q) ||
@@ -586,11 +583,11 @@ export default function App() {
     const factor = ordenColumna.dir === 'asc' ? 1 : -1;
 
     return [...filtradas].sort((a, b) => {
-      if (colDef.key === 'periodo_factura') {
+      if (colDef.key === 'periodo_asignacion') {
         return (
           compararPeriodoDesc(
-            normalizarPeriodoMmYyyy(a.periodo_factura),
-            normalizarPeriodoMmYyyy(b.periodo_factura)
+            obtenerPeriodoAsignacionMmYyyy(a),
+            obtenerPeriodoAsignacionMmYyyy(b)
           ) * factor
         );
       }
@@ -637,7 +634,7 @@ export default function App() {
 
     const porPeriodoMap = new Map();
     const asegurarPeriodo = (per) => {
-      const clave = per || 'SIN-PERIODO';
+      const clave = per || 'SIN-ASIGNACION';
       if (!porPeriodoMap.has(clave)) {
         porPeriodoMap.set(clave, {
           periodo: clave,
@@ -652,19 +649,19 @@ export default function App() {
 
     for (const o of ordenesProcesadas) {
       const esRec = esReconexionOrden(o);
-      const perCar = normalizarPeriodoMmYyyy(o?.periodo_factura) || 'SIN-PERIODO';
+      const perAsig = obtenerPeriodoAsignacionMmYyyy(o) || 'SIN-ASIGNACION';
       const perPag = obtenerPeriodoPagoMmYyyy(o);
       const deuda = esRec ? 0 : Number(o.valor_deuda) || 0;
       const mora = esRec ? 0 : Number(o.saldo_mora) || 0;
       const pago = esRec ? 0 : Number(o.valor_pago) || 0;
 
-      const filaCar = asegurarPeriodo(perCar);
-      filaCar.ordenes += 1;
-      filaCar.deuda += deuda;
-      filaCar.mora += mora;
+      const filaAsig = asegurarPeriodo(perAsig);
+      filaAsig.ordenes += 1;
+      filaAsig.deuda += deuda;
+      filaAsig.mora += mora;
 
       if (pago > 0) {
-        const filaPag = asegurarPeriodo(perPag || perCar);
+        const filaPag = asegurarPeriodo(perPag || perAsig);
         filaPag.pagos += pago;
       }
     }
@@ -706,7 +703,7 @@ export default function App() {
         ORDEN: o.order_id ?? '',
         CONTRATO: o.contrato ?? '',
         PRODUCTO: o.producto ?? '',
-        PERIODO_FACTURA: normalizarPeriodoMmYyyy(o.periodo_factura),
+        PERIODO_ASIGNACION: obtenerPeriodoAsignacionMmYyyy(o),
         DIRECCION: o.direccion ?? '',
         BARRIO: o.barrio ?? '',
         ZONA_GEOGRAFICA: o.zona_geografica ?? '',
@@ -1001,7 +998,7 @@ export default function App() {
                       ? `${contratoActivo.numero_contrato} (${String(contratoActivo.fecha_inicio).slice(0, 10)} a ${String(contratoActivo.fecha_fin).slice(0, 10)})`
                       : 'Todos'}
                   </strong>{' '}
-                  • Período: <strong className="text-slate-200">{filtroPeriodo}</strong> • Filtradas:{' '}
+                  • Período asignación: <strong className="text-slate-200">{filtroPeriodo}</strong> • Filtradas:{' '}
                   <strong className="text-slate-200">{ordenesProcesadas.length}</strong> • En contrato:{' '}
                   <strong className="text-slate-200">{ordenesContrato.length}</strong> ({totalAnuladasZona} anuladas) • Total en Supabase:{' '}
                   <strong className="text-emerald-400">{totalEnBd}</strong>
@@ -1056,7 +1053,7 @@ export default function App() {
               </div>
 
               <div>
-                <label className="block text-slate-400 mb-1">Período (MM YYYY)</label>
+                <label className="block text-slate-400 mb-1">Período Asignación (MM YYYY)</label>
                 <select
                   value={filtroPeriodo}
                   onChange={(e) => setFiltroPeriodo(e.target.value)}
@@ -1218,7 +1215,7 @@ export default function App() {
                 <div className="bg-slate-900 border border-slate-800 rounded-lg overflow-hidden">
                   <div className="px-3.5 py-2 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-indigo-300">
-                      Resumen por Período (cartera y pagos NO acumulados entre meses)
+                      Resumen por Período de Asignación (cartera y pagos NO acumulados entre meses)
                     </span>
                     <span className="text-slate-400">
                       Actividades: <strong className="text-white">{resumenOrdenesFiltradas.total}</strong> • Legalizadas:{' '}
@@ -1230,7 +1227,7 @@ export default function App() {
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-800/80 text-slate-300 uppercase">
                         <tr>
-                          <th className="p-2.5">Período</th>
+                          <th className="p-2.5">Período Asig.</th>
                           <th className="p-2.5 text-right">Órdenes</th>
                           <th className="p-2.5 text-right">Valor Deuda</th>
                           <th className="p-2.5 text-right">Saldo en Mora</th>
@@ -1431,7 +1428,7 @@ export default function App() {
                           <td className="p-3 font-mono font-semibold text-blue-400">{o.order_id}</td>
                           <td className="p-3 font-mono">{o.contrato}</td>
                           <td className="p-3 font-mono text-indigo-300 whitespace-nowrap">
-                            {normalizarPeriodoMmYyyy(o.periodo_factura) || '-'}
+                            {obtenerPeriodoAsignacionMmYyyy(o) || '-'}
                           </td>
                           <td className="p-3">{o.direccion}</td>
                           <td className="p-3 whitespace-nowrap">
@@ -1524,7 +1521,7 @@ export default function App() {
           <ModuloCarteraPDF
             zonaActiva={zonaActiva}
             usuario={contexto.usuario}
-			contratoActivo={contratoActivo}
+            contratoActivo={contratoActivo}
             onCarteraActualizada={() => cargarDatosZona(zonaActiva.zona_id)}
           />
         )}
